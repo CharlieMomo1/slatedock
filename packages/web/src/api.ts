@@ -10,6 +10,7 @@ export type Item =
   Detail["modules"][number]["lessons"][number]["items"][number];
 export type Card = Pick<Detail, "course" | "stats"> & {
   sourceId: string;
+  sourceType: string;
   total: number;
   completed: number;
   resume?: string;

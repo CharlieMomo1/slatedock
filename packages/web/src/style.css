@@ -633,3 +633,47 @@ video {
     margin: 0;
   }
 }
+.cloud {
+  margin: 18px 0 26px;
+  padding: 14px;
+  background: #f6f9ff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.cloud summary {
+  color: var(--blue);
+}
+.cloud svg {
+  display: inline;
+  vertical-align: middle;
+}
+.cloud select {
+  background: white;
+  width: 100%;
+  margin: 16px 0;
+}
+.cloud label {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+.cloud label input {
+  background: white;
+  font-weight: 400;
+}
+.cloud input[type="checkbox"] {
+  width: auto;
+  margin: 12px 8px 12px 0;
+}
+.cloud code {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+.cloud p {
+  font-size: 14px;
+}
+.cloud fieldset {
+  min-width: 0;
+}

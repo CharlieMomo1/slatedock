@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { createReadStream } from "node:fs";
+import type { StorageProvider } from "@slatedock/shared";
+import { CachedProvider, CloudProvider } from "../cloud/base.js";
 import { createRequire } from "node:module";
 import {
   cp,
@@ -73,6 +77,33 @@ async function math(root: string) {
   }
   return { paths: paths.map((p) => "resource/katex/" + p), bytes };
 }
+export async function uploadVerified(
+  provider: StorageProvider,
+  slug: string,
+  path: string,
+  stream: NodeJS.ReadableStream,
+  size: number,
+) {
+  if (!provider.writeFile) throw new DownloadError("Destination is read-only.");
+  await provider.writeFile(slug, path, stream, size);
+  if ((await provider.statFile(slug, path)).size !== size)
+    throw new DownloadError("Cloud upload size mismatch.");
+}
+export async function uploadTemp(
+  provider: StorageProvider,
+  slug: string,
+  path: string,
+  file: string,
+) {
+  const size = (await stat(file)).size;
+  const stream = createReadStream(file);
+  try {
+    await uploadVerified(provider, slug, path, stream, size);
+  } finally {
+    stream.destroy();
+  }
+  await rm(file);
+}
 export class Job {
   readonly control = new Control();
   readonly state: DownloadStatus;
@@ -141,13 +172,29 @@ export class Job {
     }
     return false;
   }
-  async run(destination: string, rescan: () => Promise<void>) {
+  async run(
+    destination: string | StorageProvider,
+    rescan: (id: string) => Promise<void>,
+  ) {
     let stage: string | undefined;
     const s = this.state;
     try {
-      const base = await realpath(destination);
+      const cloud = typeof destination === "string" ? undefined : destination;
+      const base = await realpath(
+        typeof destination === "string" ? destination : tmpdir(),
+      );
       const target = join(base, s.slug);
-      if (
+      if (cloud) {
+        const raw = cloud instanceof CachedProvider ? cloud.source : cloud;
+        if (
+          (raw instanceof CloudProvider &&
+            (await raw.folders()).includes(s.slug)) ||
+          (await cloud.listCourses()).some(
+            (c) => c.slug === s.slug || c.rootPath === s.slug,
+          )
+        )
+          throw new DownloadError("Course already exists in cloud storage.");
+      } else if (
         !(await missing(join(base, "course.json"))) ||
         !(await missing(target))
       )
@@ -179,42 +226,70 @@ export class Job {
         manifest.sharedFiles.readingResources = resources.paths;
         stats.totalFiles += resources.paths.length;
         stats.totalBytes += resources.bytes;
+        if (cloud)
+          for (const path of resources.paths) {
+            await this.control.ready();
+            s.current = "Uploading " + path;
+            await uploadTemp(cloud, s.slug, path, join(root, path));
+          }
       }
       const running = new Set<string>();
-      await parallel(files, this.options.concurrency, async (task) => {
-        await this.control.ready();
-        const file = join(root, task.path);
-        running.add(task.path);
-        s.current = [...running].join(" · ");
-        try {
-          let size: number;
-          if (task.remote)
-            size = await transfer(
-              task.remote,
-              file,
-              this.control,
-              this.options.segments,
-              (n) => (this.bytes += n),
-              this.request,
-            );
-          else {
-            await mkdir(dirname(file), { recursive: true });
-            await writeFile(file, task.data!);
-            size = Buffer.byteLength(task.data!);
-          }
-          stats.totalBytes += size;
-          stats.totalFiles++;
-        } catch (e) {
-          if (!task.unavailable || this.control.canceled) throw e;
-          await rm(file + ".part", { force: true });
-          task.unavailable();
-          s.skipped.push(task.path + " — unavailable");
-        } finally {
-          running.delete(task.path);
+      await parallel(
+        files,
+        cloud ? 1 : this.options.concurrency,
+        async (task) => {
+          await this.control.ready();
+          const file = join(root, task.path);
+          running.add(task.path);
           s.current = [...running].join(" · ");
-        }
-        s.completed++;
-      });
+          try {
+            let size: number;
+            let streamed = false;
+            if (task.remote)
+              size = await transfer(
+                task.remote,
+                file,
+                this.control,
+                this.options.segments,
+                (n) => (this.bytes += n),
+                this.request,
+                cloud
+                  ? async (stream, length) => {
+                      await uploadVerified(
+                        cloud,
+                        s.slug,
+                        task.path,
+                        stream,
+                        length,
+                      );
+                      streamed = true;
+                    }
+                  : undefined,
+              );
+            else {
+              await mkdir(dirname(file), { recursive: true });
+              await writeFile(file, task.data!);
+              size = Buffer.byteLength(task.data!);
+            }
+            if (cloud && !streamed) {
+              await this.control.ready();
+              s.current = "Uploading " + task.path;
+              await uploadTemp(cloud, s.slug, task.path, file);
+            }
+            stats.totalBytes += size;
+            stats.totalFiles++;
+          } catch (e) {
+            if (cloud || !task.unavailable || this.control.canceled) throw e;
+            await rm(file + ".part", { force: true });
+            task.unavailable();
+            s.skipped.push(task.path + " — unavailable");
+          } finally {
+            running.delete(task.path);
+            s.current = [...running].join(" · ");
+          }
+          s.completed++;
+        },
+      );
       await this.control.ready();
       this.client.clear();
       s.status = "saving";
@@ -224,18 +299,27 @@ export class Job {
         join(root, "course.json.tmp"),
         JSON.stringify(manifestSchema.parse(manifest), null, 2),
       );
-      if (!(await missing(target)))
-        throw new DownloadError("Destination already exists.");
-      await rename(root, target);
-      stage = undefined;
-      await rename(
-        join(target, "course.json.tmp"),
-        join(target, "course.json"),
-      );
+      if (cloud) {
+        await uploadTemp(
+          cloud,
+          s.slug,
+          "course.json",
+          join(root, "course.json.tmp"),
+        );
+      } else {
+        if (!(await missing(target)))
+          throw new DownloadError("Destination already exists.");
+        await rename(root, target);
+        stage = undefined;
+        await rename(
+          join(target, "course.json.tmp"),
+          join(target, "course.json"),
+        );
+      }
       try {
-        await rescan();
+        await rescan(s.sourceId);
       } catch {
-        s.message = "Saved on disk. Rescan the library to refresh search.";
+        s.message = "Saved. Rescan the library to refresh search.";
       }
       s.status = "completed";
     } catch (e) {
@@ -260,8 +344,8 @@ export class Job {
 }
 export function registerDownloads(
   app: FastifyInstance,
-  destination: (id: string) => string | undefined,
-  rescan: () => Promise<void>,
+  destination: (id: string) => string | StorageProvider | undefined,
+  rescan: (id: string) => Promise<void>,
   request = fetch,
 ) {
   let job: Job | undefined;
@@ -283,11 +367,9 @@ export function registerDownloads(
       next.finished = next.run(path, rescan);
       return reply.code(202).send({ jobId: next.state.jobId });
     } catch {
-      return reply
-        .code(400)
-        .send({
-          message: "Check course URL, session, destination and options.",
-        });
+      return reply.code(400).send({
+        message: "Check course URL, session, destination and options.",
+      });
     } finally {
       if (body && typeof body === "object") {
         delete body.cauth;

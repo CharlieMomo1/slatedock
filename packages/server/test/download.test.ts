@@ -313,3 +313,97 @@ test("refuses malformed range responses before publishing a file", async (t) => 
   );
   assert.deepEqual(await readdir(root), ["test.part"]);
 });
+
+test("Direct-to-Cloud publishes manifest last and indexes the verified files", async (t) => {
+  const objects = new Map<string, Buffer>();
+  const verified = new Set<string>();
+  const cloud: import("@slatedock/shared").StorageProvider = {
+    id: "remote",
+    type: "s3",
+    async listCourses() {
+      return objects.has("course.json")
+        ? [{ rootPath: "test", slug: "test" }]
+        : [];
+    },
+    async readFile(_, path) {
+      return objects.get(path)!;
+    },
+    async statFile(_, path) {
+      verified.add(path);
+      return {
+        size: objects.get(path)!.length,
+        contentType: "application/octet-stream",
+      };
+    },
+    async streamFile() {
+      throw Error("No playback expected");
+    },
+    async writeFile(root, path, stream, size) {
+      assert.equal(root, "test");
+      assert.equal(verified.size, objects.size);
+      const chunks = [];
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+      const data = Buffer.concat(chunks);
+      assert.equal(data.length, size);
+      objects.set(path, data);
+    },
+  };
+  const app = await buildApp([cloud], openDatabase(":memory:"), mock([]));
+  t.after(() => app.close());
+  const start = await app.inject({
+    method: "POST",
+    url: "/api/downloads",
+    payload: { ...payload, destinationSourceId: "remote" },
+  });
+  assert.equal(start.statusCode, 202);
+  const job = await app.inject(
+    "/api/downloads/" + start.json().jobId + "/events",
+  );
+  assert.match(job.body, /"status":"completed"/);
+  assert.equal([...objects.keys()].at(-1), "course.json");
+  assert.equal(verified.size, objects.size);
+  const archive = manifestSchema.parse(
+    JSON.parse(objects.get("course.json")!.toString()),
+  );
+  assert.equal(archive.stats.totalFiles, objects.size - 1);
+  assert.equal(
+    (await app.inject("/api/search?q=Offline")).json()[0].sourceId,
+    "remote",
+  );
+});
+
+test("oversized transfers forward bounded ranges to cloud without creating local parts", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "large-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const size = 400_000_001;
+  let written = 0;
+  const request: typeof fetch = async (_, init) => {
+    if (init?.method === "HEAD")
+      return new Response(null, {
+        headers: { "content-length": String(size), "accept-ranges": "bytes" },
+      });
+    const [, start, end] = /bytes=(\d+)-(\d+)/.exec(
+      new Headers(init?.headers).get("range")!,
+    )!;
+    assert.ok(+end - +start < 8 * 1024 * 1024);
+    return new Response(Buffer.alloc(+end - +start + 1), {
+      status: 206,
+      headers: { "content-range": "bytes " + start + "-" + end + "/" + size },
+    });
+  };
+  const result = await transfer(
+    { url: cdn + "large", refresh: async () => "" },
+    join(dir, "large.mp4"),
+    new Control(),
+    4,
+    () => {},
+    request,
+    async (stream, length) => {
+      assert.equal(length, size);
+      for await (const chunk of stream) written += chunk.length;
+    },
+  );
+  assert.equal(result, size);
+  assert.equal(written, size);
+  assert.deepEqual(await readdir(dir), []);
+});

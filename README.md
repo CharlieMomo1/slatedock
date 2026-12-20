@@ -85,3 +85,56 @@ resolution, subtitleLangs, concurrency and segments. GET /api/downloads
 returns the latest job. GET /api/downloads/:jobId/events streams progress
 over SSE. POST to /api/downloads/:jobId/pause, /resume or /cancel with
 the corresponding job ID to control the transfer.
+
+## Cloud libraries
+
+Open **Settings → Connect cloud storage**, choose a service, and give the
+library a name. Point it at the parent of your course folders. Each course
+must have a course.json at its top level. Use **Test connection** to check
+folder listing access, then **Connect library** to index it. Use **Rescan**
+to refresh externally changed files. Use distinct course slugs per source.
+
+- **Google Drive** uses a parent folder ID from the Drive URL, or root.
+  Enable the Drive API for your OAuth client. Read-only mode requests
+  drive.readonly. Upload mode requests drive.file, so an upload connection
+  can only see files the app has access to. Use root for a new library.
+- **OneDrive** uses a path relative to the signed-in user's drive. Use a
+  Microsoft OAuth client supporting the common tenant endpoint. Enable
+  delegated Files.Read or Files.ReadWrite and offline_access.
+- **S3** needs a bucket, region, access key ID and secret key. The optional
+  prefix identifies the library. Leave the endpoint blank for AWS or set
+  a path-style S3-compatible endpoint. Allow listing and object reads.
+  Uploads also require object writes and multipart upload permissions.
+- **WebDAV** needs a collection URL and optional credentials and folder
+  path. The server must support PROPFIND, HEAD and byte ranges. Upload
+  destinations also need MKCOL and PUT. Use HTTPS for remote endpoints.
+  HTTP is accepted only for loopback development servers.
+
+For Google Drive and OneDrive, register this exact local redirect URI
+with your OAuth application and sign in from the same machine as Slatedock.
+
+```text
+http://127.0.0.1:4173/api/cloud/callback
+```
+
+Enter the client ID and any client secret required by your app registration.
+Use **Sign in** and finish consent in the new tab. Slatedock keeps saved
+cloud connection details in the server user's OS keyring. It must be
+available and unlocked. Disconnecting removes the saved connection, cached
+metadata, notes and progress for the source. Remote files stay in place.
+
+The local SQLite database contains manifests, study data, indexed text
+and a bounded cache of course.json, SRT/VTT, HTML and resource files
+(up to 2 MiB per object and 8 MiB per course for cached file contents).
+Video bytes stream on demand. A restart restores the last indexed library.
+
+### Direct-to-Cloud
+
+Enable uploads when connecting the source. Choose it under **Download
+course → Download destination**. Only writable cloud sources appear.
+Use an unused course folder. Each completed file is uploaded, checked
+against the remote byte count, and removed from scratch storage. Files
+over 400 MB bypass disk staging. The manifest is uploaded last. A failed
+or canceled job may leave remote files without a manifest. Inspect those
+files before retrying with the same course slug. Connection testing checks
+listing permissions and does not create a test object.

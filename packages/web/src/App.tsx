@@ -1,3 +1,4 @@
+import { CloudForm, labels } from "./Cloud.js";
 import { Downloads } from "./Downloads.js";
 import { Download } from "lucide-react";
 import React, { useEffect, useState, useRef } from "react";
@@ -86,7 +87,15 @@ function SearchBox() {
 }
 function Sources() {
   const { data } =
-    useData<{ id: string; root?: string; managed?: boolean }[]>("/api/sources");
+    useData<
+      {
+        id: string;
+        root?: string;
+        managed?: boolean;
+        type: string;
+        name?: string;
+      }[]
+    >("/api/sources");
   const [root, set] = useState("");
   const [status, show] = useState("");
   async function update(url: string, method: string, body?: unknown) {
@@ -102,11 +111,29 @@ function Sources() {
   }
   return (
     <>
-      <h2>Local folders</h2>
+      <h2>Storage settings</h2>
+      <CloudForm />
+      <h3>Connected libraries</h3>
       <p>Add a library or a folder containing course.json.</p>
       {data?.map((s) => (
         <div className="row" key={s.id}>
-          {s.root || "SLATEDOCK_DIR · managed at startup"}
+          {s.name
+            ? labels[s.type] + " · " + s.name
+            : s.root || "SLATEDOCK_DIR · managed at startup"}
+          {s.name && (
+            <button
+              onClick={async () => {
+                try {
+                  await api("/api/sources/" + s.id + "/test", "POST");
+                  show("Connection successful.");
+                } catch {
+                  show("Connection failed.");
+                }
+              }}
+            >
+              Test
+            </button>
+          )}
           {!s.managed && (
             <button
               aria-label="Remove folder"
@@ -201,7 +228,10 @@ function Home({ settings }: { settings: () => void }) {
       ) : (
         <div className="gridCards">
           {data.map(
-            ({ sourceId, course, stats, total, completed, resume }, i) => {
+            (
+              { sourceId, sourceType, course, stats, total, completed, resume },
+              i,
+            ) => {
               const path = pathFor(sourceId, course.slug);
               return (
                 <article key={path}>
@@ -209,7 +239,7 @@ function Home({ settings }: { settings: () => void }) {
                     <BookOpen size={68} />
                     <span>
                       <HardDrive />
-                      Local
+                      {labels[sourceType] ?? "Local"}
                     </span>
                   </div>
                   <section>

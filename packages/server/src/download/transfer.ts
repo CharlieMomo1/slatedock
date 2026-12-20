@@ -1,9 +1,14 @@
 import { mkdir, open, rename, stat } from "node:fs/promises";
 import { dirname } from "node:path";
+import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 export class DownloadError extends Error {}
 export class Control {
+  private lifetime = new AbortController();
+  get cancellation() {
+    return this.lifetime.signal;
+  }
   private controller = new AbortController();
   private wake?: () => void;
   private gate?: Promise<void>;
@@ -27,6 +32,7 @@ export class Control {
   }
   cancel() {
     this.canceled = true;
+    this.lifetime.abort();
     this.resume();
     this.controller.abort();
   }
@@ -95,6 +101,7 @@ export async function transfer(
   segments: number,
   progress: (bytes: number) => void,
   request = fetch,
+  direct?: (stream: Readable, size: number) => Promise<void>,
 ) {
   let refreshing: Promise<string> | undefined;
   async function get(signal: AbortSignal, method: string, range?: string) {
@@ -140,6 +147,87 @@ export async function transfer(
   const ranged =
     size >= 5 * 1024 * 1024 &&
     head.headers.get("accept-ranges")?.toLowerCase() === "bytes";
+  // Bound scratch space even for a single multi-gigabyte file.
+  if (direct && (!size || size > 400_000_000)) {
+    if (ranged) {
+      // Resume at a verified block boundary without restarting the cloud upload.
+      async function* blocks() {
+        for (let start = 0; start < size;) {
+          const end = Math.min(size, start + 8 * 1024 * 1024) - 1;
+          const data = await control.retry(async (signal) => {
+            const res = await get(
+              AbortSignal.any([signal, AbortSignal.timeout(120000)]),
+              "GET",
+              "bytes=" + start + "-" + end,
+            );
+            if (
+              res.status !== 206 ||
+              res.headers.get("content-range") !==
+                "bytes " + start + "-" + end + "/" + size ||
+              !res.body
+            ) {
+              await res.body?.cancel();
+              throw new DownloadError("Invalid source range.");
+            }
+            const bytes = Buffer.alloc(end - start + 1);
+            let pos = 0;
+            for await (const chunk of res.body) {
+              bytes.set(chunk, pos);
+              pos += chunk.length;
+            }
+            if (pos !== bytes.length) throw Error("Incomplete block");
+            return bytes;
+          });
+          await control.ready();
+          progress(data.length);
+          yield data;
+          start = end + 1;
+        }
+      }
+      const stream = Readable.from(blocks());
+      try {
+        await direct(stream, size);
+      } finally {
+        stream.destroy();
+      }
+      return size;
+    }
+    const response = await control.retry(() =>
+      get(control.cancellation, "GET"),
+    );
+    const expected = size || Number(response.headers.get("content-length"));
+    if (
+      response.status !== 200 ||
+      !response.body ||
+      !Number.isSafeInteger(expected) ||
+      expected <= 0
+    ) {
+      await response.body?.cancel();
+      throw new DownloadError("Missing cloud transfer length.");
+    }
+    const body = response.body;
+    const stream = Readable.from(
+      (async function* () {
+        let received = 0;
+        for await (const chunk of body) {
+          await control.ready();
+          received += chunk.length;
+          if (received > expected)
+            throw new DownloadError("Invalid cloud transfer size.");
+          progress(chunk.length);
+          yield chunk;
+        }
+        if (received !== expected)
+          throw new DownloadError("Incomplete cloud transfer.");
+      })(),
+    );
+    try {
+      await direct(stream, expected);
+    } finally {
+      stream.destroy();
+    }
+    return expected;
+  }
   await mkdir(dirname(file), { recursive: true });
   const part = file + ".part";
   const handle = await open(part, "wx");

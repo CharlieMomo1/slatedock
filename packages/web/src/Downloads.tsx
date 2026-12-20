@@ -1,3 +1,4 @@
+import { labels } from "./Cloud.js";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -103,7 +104,16 @@ function Tracker({ id, reset }: { id: string; reset: () => void }) {
   );
 }
 export function Downloads({ settings }: { settings: () => void }) {
-  const sources = useData<Array<{ id: string; root?: string }>>("/api/sources");
+  const sources =
+    useData<
+      Array<{
+        id: string;
+        root?: string;
+        type: string;
+        writable?: boolean;
+        name?: string;
+      }>
+    >("/api/sources");
   const jobs = useData<DownloadStatus[]>("/api/downloads");
   const [job, start] = useState<string>();
   const [error, show] = useState("");
@@ -111,7 +121,9 @@ export function Downloads({ settings }: { settings: () => void }) {
   const [file, select] = useState<File>();
   const password = useRef<HTMLInputElement>(null);
   const guide = useRef<HTMLDialogElement>(null);
-  const folders = sources.data?.filter((s) => s.root);
+  const folders = sources.data?.filter((s) =>
+    s.type === "local" ? s.root : s.writable,
+  );
   function choose(f?: File) {
     if (!f) return;
     if (f.size > 700000) {
@@ -218,18 +230,20 @@ export function Downloads({ settings }: { settings: () => void }) {
               Session used in memory for this job only. Never share your cookie.
             </p>
             <label>
-              Local library
+              Download destination
               <select name="destinationSourceId" required>
                 {folders?.map((s) => (
                   <option value={s.id} key={s.id}>
-                    {s.root}
+                    {s.type === "local"
+                      ? s.root
+                      : labels[s.type] + " · " + (s.name ?? s.id)}
                   </option>
                 ))}
               </select>
             </label>
             <button type="button" onClick={settings}>
               <FolderOpen />
-              Manage folders
+              Manage storage
             </button>
             <div className="columns">
               <label>

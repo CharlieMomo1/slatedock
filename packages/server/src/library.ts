@@ -9,6 +9,8 @@ import {
   type StorageProvider,
 } from "@slatedock/shared";
 import { LocalProvider, loadCourse } from "./local.js";
+import { cloudSettings, type vault } from "./cloud/settings.js";
+import { CachedProvider, type Config } from "./cloud/base.js";
 
 type Course = {
   provider: StorageProvider;
@@ -51,26 +53,73 @@ export async function registerLibrary(
   providers: StorageProvider[],
   db: Database.Database,
   request = fetch,
+  store?: typeof vault,
 ) {
+  const cloud = await cloudSettings(app, db, request, store);
+  providers = providers.map((p) =>
+    p.type === "local" || p instanceof CachedProvider
+      ? p
+      : new CachedProvider(p, db),
+  );
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS cloud_roots(source TEXT REFERENCES sources(id) ON DELETE CASCADE,slug TEXT,root TEXT,PRIMARY KEY(source,slug))",
+  );
   const library = new Map<string, Course>();
   const stored = db
     .prepare("SELECT id,root FROM sources WHERE type='local' AND root<>''")
     .all() as { id: string; root: string }[];
   const sources = new Map(stored.map((s) => [s.id, s.root]));
-  async function scan(adding?: string) {
+  async function scan(adding?: string, initial = false) {
     const next = new Map<string, Course>();
     const insert = db.prepare("INSERT INTO search VALUES(?,?,?,?,?,?,?)");
     const active = [
       ...providers,
+      ...cloud.connected.values(),
       ...Array.from(sources, ([id, path]) => new LocalProvider(id, [path])),
     ];
     for (const provider of active) {
-      const discovered = await provider.listCourses().catch((error) => {
+      if (initial && provider instanceof CachedProvider) {
+        const rows = db
+          .prepare(
+            "SELECT root,manifest FROM cloud_roots JOIN courses ON source=source_id AND cloud_roots.slug=courses.slug WHERE source=?",
+          )
+          .all(provider.id) as { root: string; manifest: string }[];
+        for (const row of rows) {
+          const manifest: CourseManifest = JSON.parse(row.manifest);
+          next.set(key({ sourceId: provider.id, slug: manifest.course.slug }), {
+            provider,
+            root: row.root,
+            manifest,
+          });
+        }
+        if (rows.length) continue;
+      }
+      if (adding && adding !== provider.id) {
+        for (const [id, c] of library)
+          if (c.provider.id === provider.id) next.set(id, c);
+        continue;
+      }
+      const result =
+        provider instanceof CachedProvider
+          ? provider.listCourses(!initial && !adding)
+          : provider.listCourses();
+      const discovered = await result.catch((error) => {
         // A disconnected library must not prevent opening Settings to remove it.
-        if (provider.id === adding || !sources.has(provider.id)) throw error;
+        if (
+          provider.id === adding ||
+          (!sources.has(provider.id) && provider.type === "local")
+        )
+          throw error;
         app.log.warn({ sourceId: provider.id }, "Folder unavailable");
-        return [];
+        return null;
       });
+      if (!discovered) {
+        for (const [id, c] of library)
+          if (c.provider.id === provider.id) next.set(id, c);
+        continue;
+      }
+      if (provider instanceof CachedProvider)
+        db.prepare("DELETE FROM cloud_roots WHERE source=?").run(provider.id);
       for (const { slug, rootPath: root } of discovered) {
         const id = key({ sourceId: provider.id, slug });
         if (next.has(id)) throw Error("Duplicate course " + id);
@@ -86,6 +135,12 @@ export async function registerLibrary(
           db.prepare(
             "INSERT INTO courses VALUES(?,?,?) ON CONFLICT(source_id,slug) DO UPDATE SET manifest=excluded.manifest",
           ).run(provider.id, slug, JSON.stringify(manifest));
+          if (provider instanceof CachedProvider)
+            db.prepare("INSERT INTO cloud_roots VALUES(?,?,?)").run(
+              provider.id,
+              slug,
+              root,
+            );
           db.prepare("DELETE FROM search WHERE source_id=? AND slug=?").run(
             provider.id,
             slug,
@@ -98,13 +153,14 @@ export async function registerLibrary(
     library.clear();
     for (const [id, c] of next) library.set(id, c);
   }
-  await scan();
+  await scan(undefined, true);
   let busy = false;
   const downloading = registerDownloads(
     app,
     (id) => {
       if (busy) return undefined;
-      const p = providers.find((p) => p.id === id);
+      const p = providers.find((p) => p.id === id) ?? cloud.connected.get(id);
+      if (p?.type !== "local" && p?.writeFile) return p;
       return p instanceof LocalProvider ? p.directories[0] : sources.get(id);
     },
     scan,
@@ -115,15 +171,33 @@ export async function registerLibrary(
       id: p.id,
       type: p.type,
       managed: true,
+      writable: !!p.writeFile,
       root: p instanceof LocalProvider ? p.directories[0] : undefined,
     })),
     ...Array.from(sources, ([id, root]) => ({ id, root, type: "local" })),
+    ...cloud.saved.values(),
   ]);
-  app.route<{ Body: { root?: string }; Params: { id: string } }>({
+  app.route<{ Body: Config & { ticket?: string }; Params: { id: string } }>({
     method: "POST",
     url: "/api/sources",
     async handler(req, reply) {
       const path = req.body?.root;
+      if (req.body?.type && String(req.body.type) !== "local") {
+        if (busy || downloading()) return reply.code(409).send();
+        const id = randomUUID();
+        busy = true;
+        try {
+          await cloud.add(id, req.body);
+          await scan(id);
+          return { id };
+        } catch {
+          await cloud.remove(id).catch(() => {});
+          db.prepare("DELETE FROM sources WHERE id=?").run(id);
+          return reply.code(400).send();
+        } finally {
+          busy = false;
+        }
+      }
       if (
         typeof path !== "string" ||
         !path.trim() ||
@@ -150,14 +224,18 @@ export async function registerLibrary(
       }
     },
   });
-  app.delete<{ Params: { id: string } }>("/api/sources/:id", (req, reply) => {
-    if (busy || downloading()) return reply.code(409).send();
-    const { id } = req.params;
-    if (!sources.delete(id)) return reply.code(404).send();
-    db.prepare("DELETE FROM sources WHERE id=?").run(id);
-    for (const [k, c] of library) if (c.provider.id === id) library.delete(k);
-    return reply.code(204).send();
-  });
+  app.delete<{ Params: { id: string } }>(
+    "/api/sources/:id",
+    async (req, reply) => {
+      if (busy || downloading()) return reply.code(409).send();
+      const { id } = req.params;
+      if (!sources.delete(id) && !(await cloud.remove(id)))
+        return reply.code(404).send();
+      db.prepare("DELETE FROM sources WHERE id=?").run(id);
+      for (const [k, c] of library) if (c.provider.id === id) library.delete(k);
+      return reply.code(204).send();
+    },
+  );
   app.post("/api/library/rescan", async (_, reply) => {
     if (busy || downloading()) return reply.code(409).send();
     busy = true;
@@ -197,6 +275,7 @@ export async function registerLibrary(
       const next = all.find((i) => !p[i.id]?.completed);
       return {
         sourceId: c.provider.id,
+        sourceType: c.provider.type,
         course,
         stats,
         total: all.length,

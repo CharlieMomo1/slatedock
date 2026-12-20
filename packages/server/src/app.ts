@@ -4,6 +4,7 @@ import { parseSrt, srtToVtt, type StorageProvider } from "@slatedock/shared";
 import { registerLibrary, key } from "./library.js";
 import { openDatabase } from "./db.js";
 import { reading, mathAssets } from "./reading.js";
+import type { vault } from "./cloud/settings.js";
 
 export function parseRange(header: string, size: number) {
   const match = /^bytes=(\d*)-(\d*)$/i.exec(header);
@@ -20,6 +21,7 @@ export async function buildApp(
   providers: StorageProvider[],
   db = openDatabase(":memory:"),
   request = fetch,
+  store?: typeof vault,
 ) {
   const app = Fastify();
   app.addHook("onClose", async () => {
@@ -30,13 +32,14 @@ export async function buildApp(
       return reply.code(403).send();
     if (
       req.headers["sec-fetch-site"] === "cross-site" &&
+      !req.url.startsWith("/api/cloud/callback?") &&
       !req.url.startsWith("/api/math/") &&
       !req.url.startsWith("/media/")
     )
       return reply.code(403).send();
   });
   mathAssets(app);
-  const library = await registerLibrary(app, providers, db, request);
+  const library = await registerLibrary(app, providers, db, request, store);
   const base = "/api/courses/:sourceId/:slug";
   app.get<{
     Params: Params & { itemId: string };
@@ -90,6 +93,11 @@ export async function buildApp(
           .code(416)
           .header("Content-Range", "bytes */" + size)
           .send();
+      const stream =
+        req.method === "HEAD"
+          ? null
+          : await provider.streamFile(root, file, range).catch(() => null);
+      if (req.method !== "HEAD" && !stream) return reply.code(502).send();
       if (range)
         reply
           .code(206)
@@ -98,7 +106,7 @@ export async function buildApp(
         .type(contentType)
         .header("Content-Length", range ? range.end - range.start + 1 : size);
       if (req.method === "HEAD") return reply.send(Readable.from([]));
-      return reply.send(await provider.streamFile(root, file, range));
+      return reply.send(stream);
     },
   );
   return app;
