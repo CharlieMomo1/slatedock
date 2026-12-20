@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import type Database from "better-sqlite3";
+import type { DatabaseSync } from "node:sqlite";
 import type { FastifyInstance } from "fastify";
 import { CachedProvider, CloudProvider, parts, type Config } from "./base.js";
 import {
@@ -34,7 +34,7 @@ type Pending = {
 };
 export async function cloudSettings(
   app: FastifyInstance,
-  db: Database.Database,
+  db: DatabaseSync,
   request: typeof fetch,
   store = vault,
 ) {

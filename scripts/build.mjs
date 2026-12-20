@@ -26,7 +26,7 @@ const release = {
   files: ["cli.js", "web"],
   license: "MIT",
   repository: "github:CharlieMomo1/slatedock",
-  engines: { node: ">=22.12" },
+  engines: JSON.parse(await readFile("package.json", "utf8")).engines,
   dependencies,
 };
 await writeFile(

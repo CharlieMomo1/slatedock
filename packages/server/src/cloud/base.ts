@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
-import type Database from "better-sqlite3";
+import type { DatabaseSync } from "node:sqlite";
+import { transaction } from "../db.js";
 import mime from "mime-types";
 import { manifestSchema, type StorageProvider } from "@slatedock/shared";
 
@@ -155,7 +156,7 @@ export class CachedProvider implements StorageProvider {
   readonly writeFile?: StorageProvider["writeFile"];
   constructor(
     readonly source: StorageProvider,
-    private db: Database.Database,
+    private db: DatabaseSync,
   ) {
     this.type = source.type;
     this.id = source.id;
@@ -201,19 +202,19 @@ export class CachedProvider implements StorageProvider {
   private hit(root: string, file: string) {
     pathOf(root, file);
     if (!this.eligible(file)) return;
-    return this.db
+    const row = this.db
       .prepare(
         "UPDATE cloud_cache SET touched=? WHERE source=? AND root=? AND file=? RETURNING data",
       )
-      .pluck()
-      .get(Date.now(), this.id, root, file) as Buffer | undefined;
+      .get(Date.now(), this.id, root, file);
+    if (row?.data instanceof Uint8Array) return Buffer.from(row.data);
   }
   async readFile(root: string, file: string) {
     const cached = this.hit(root, file);
     if (cached) return cached;
     const data = await this.source.readFile(root, file);
     if (data.length <= perFile && this.eligible(file)) {
-      this.db.transaction(() => {
+      transaction(this.db, () => {
         this.db
           .prepare("INSERT OR REPLACE INTO cloud_cache VALUES(?,?,?,?,?)")
           .run(this.id, root, file, data, Date.now());
@@ -222,7 +223,7 @@ export class CachedProvider implements StorageProvider {
             "DELETE FROM cloud_cache WHERE rowid IN (SELECT rowid FROM (SELECT rowid,sum(length(data)) OVER(ORDER BY touched DESC,rowid DESC) total FROM cloud_cache WHERE source=? AND root=?) WHERE total>8388608)",
           )
           .run(this.id, root);
-      })();
+      });
     }
     return data;
   }

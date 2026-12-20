@@ -1,9 +1,22 @@
-import Database from "better-sqlite3";
+import { DatabaseSync } from "node:sqlite";
+
+export function transaction(db: DatabaseSync, write: () => void) {
+  db.exec("BEGIN");
+  try {
+    write();
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 export function openDatabase(filename: string) {
-  const db = new Database(filename);
-  db.pragma("foreign_keys = ON");
-  db.exec(`
-BEGIN;
+  const db = new DatabaseSync(filename);
+  try {
+    db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000");
+    transaction(db, () =>
+      db.exec(`
 CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY NOT NULL,type TEXT NOT NULL,root TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS courses(
 source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -26,7 +39,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
 source_id UNINDEXED,slug UNINDEXED,item_id UNINDEXED,position_seconds UNINDEXED,title,reading,transcript);
 CREATE TRIGGER IF NOT EXISTS remove_search AFTER DELETE ON courses BEGIN
 DELETE FROM search WHERE source_id=old.source_id AND slug=old.slug;
-END;
-COMMIT;`);
-  return db;
+END;`),
+    );
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }

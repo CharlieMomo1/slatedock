@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { manifestSchema, parseSrt, srtToVtt } from "@slatedock/shared";
 import { buildApp } from "../src/app.js";
 import { LocalProvider } from "../src/local.js";
-import { openDatabase } from "../src/db.js";
+import { openDatabase, transaction } from "../src/db.js";
 
 const srt =
   "\ufeff1\r\n00:00:01,250 --> 00:00:02,000\r\nHello\r\nworld\r\n\r\nbroken";
@@ -138,6 +138,18 @@ test("SQLite constraints, FTS5 and cascade", (t) => {
   db.exec(
     "INSERT INTO sources VALUES('s','local','dir'); INSERT INTO courses VALUES('s','demo','{}'); INSERT INTO search(source_id,slug,transcript) VALUES('s','demo','hello world')",
   );
+  assert.ok(
+    db.prepare("SELECT * FROM search WHERE search MATCH 'hello'").get(),
+  );
+  assert.throws(
+    () =>
+      transaction(db, () => {
+        db.exec("DELETE FROM search");
+        db.exec("INSERT INTO sources VALUES('s','local','duplicate')");
+      }),
+    /UNIQUE/,
+  );
+  assert.equal(db.isTransaction, false);
   assert.ok(
     db.prepare("SELECT * FROM search WHERE search MATCH 'hello'").get(),
   );

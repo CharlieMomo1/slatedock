@@ -3,7 +3,7 @@
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "engines": {
-    "node": ">=22.12"
+    "node": "^22.16.0 || >=24"
   },
   "scripts": {
     "dev": "pnpm -r --parallel run dev",
@@ -13,7 +13,6 @@
     "test": "tsx --test packages/server/test/*.test.ts"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7",
     "@types/mime-types": "^3",
     "@types/node": "^22",
     "@types/react": "^19",

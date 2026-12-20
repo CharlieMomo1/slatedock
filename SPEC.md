@@ -12,7 +12,7 @@ Build **Slatedock**, an all-in-one, cross-platform open-source local/self-hosted
 
 - **Monorepo (`pnpm` workspaces):**
   - `packages/shared` — TypeScript types (`CourseManifest`, `StorageProvider`, API DTOs, `.srt`/`.vtt` parser).
-  - `packages/server` — **Node.js (v20+) + TypeScript + Fastify + SQLite (`better-sqlite3` with FTS5)**.
+  - `packages/server` — **Node.js (22.16+ on 22.x, or 24+) + TypeScript + Fastify + built-in `node:sqlite` with FTS5**.
     - Handles Coursera crawling, parallel segmented downloading, `course.json` generation, cloud/local `StorageProvider` proxy with HTTP `206 Partial Content` range streaming, subtitle conversion, progress/notes persistence, and full-text search.
   - `packages/web` — **React 19 + TypeScript + Vite + Tailwind CSS + `lucide-react`**.
 - **Run modes:**

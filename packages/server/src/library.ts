@@ -1,6 +1,7 @@
 import { registerDownloads } from "./download/jobs.js";
 import type { FastifyInstance } from "fastify";
-import type Database from "better-sqlite3";
+import type { DatabaseSync } from "node:sqlite";
+import { transaction } from "./db.js";
 import { randomUUID } from "node:crypto";
 import { load } from "cheerio";
 import {
@@ -51,7 +52,7 @@ async function indexCourse({ provider, root, manifest }: Course) {
 export async function registerLibrary(
   app: FastifyInstance,
   providers: StorageProvider[],
-  db: Database.Database,
+  db: DatabaseSync,
   request = fetch,
   store?: typeof vault,
 ) {
@@ -126,7 +127,7 @@ export async function registerLibrary(
         const manifest = await loadCourse(provider, root);
         const course = { provider, root, manifest };
         const rows = await indexCourse(course);
-        db.transaction(() => {
+        transaction(db, () => {
           db.prepare("INSERT OR IGNORE INTO sources VALUES(?,?,?)").run(
             provider.id,
             provider.type,
@@ -146,7 +147,7 @@ export async function registerLibrary(
             slug,
           );
           for (const row of rows) insert.run(provider.id, slug, ...row);
-        })();
+        });
         next.set(id, course);
       }
     }

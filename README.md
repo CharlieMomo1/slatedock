@@ -17,7 +17,9 @@ respective owners.
 
 ## Quickstart
 
-Use Node.js 24 and the pnpm version pinned in `package.json`. Run these
+Use Node.js 24 and the pnpm version pinned in `package.json`. Slatedock
+uses Node's built-in SQLite and FTS5 without a separate SQLite addon.
+The CLI supports Node.js 22.16 or later on 22.x and Node.js 24 or newer. Run these
 commands from a terminal on the machine where you want to study.
 
 ```sh

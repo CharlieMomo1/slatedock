@@ -70,7 +70,7 @@ export async function production(
     }
     return app;
   } catch (error) {
-    if (db.open) db.close();
+    if (db.isOpen) db.close();
     throw error;
   }
 }
