@@ -1,10 +1,25 @@
 <!doctype html>
 <html lang="en">
-  <link rel="icon" href="/slatedock.svg" />
-  <meta charset="utf-8" /><meta
-    name="viewport"
-    content="width=device-width,initial-scale=1"
-  /><title>Slatedock</title>
-  <div id="root"></div>
-  <script type="module" src="/src/main.tsx"></script>
+  <head>
+    <meta charset="utf-8" />
+    <script>
+      let theme;
+      try {
+        theme = localStorage.getItem("slatedock.theme");
+      } catch {}
+      document.documentElement.dataset.theme =
+        theme === "dark" || theme === "light"
+          ? theme
+          : matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+    </script>
+    <link rel="icon" href="/slatedock.svg" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Slatedock</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>

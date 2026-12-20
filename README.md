@@ -1,140 +1,197 @@
-# slatedock
-All-in-one open-source offline course archiver and player with local and cloud storage streaming.
+# Slatedock
 
-## Running the local player
+[![CI](https://github.com/CharlieMomo1/slatedock/actions/workflows/ci.yml/badge.svg)](https://github.com/CharlieMomo1/slatedock/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Use Node 24 and pnpm 11.25.0. From the repository root in PowerShell run
+Slatedock is a local web app for studying courses you have permission to archive.
+Open a library on disk, stream a lesson from your own cloud storage, or save an
+enrolled course for offline study. Search a transcript, jump to the matching
+second, and take timestamped Markdown notes alongside the video.
 
-```powershell
+**Independent project.** Slatedock is not affiliated with, sponsored by, or
+endorsed by Coursera, Google, Microsoft, Amazon, or any course provider.
+Product names identify compatible services. All trademarks belong to their
+respective owners.
+
+[Quickstart](#quickstart) · [CLI](#cli) · [Archiving](#archive-an-enrolled-course) · [Cloud storage](#cloud-storage) · [Contributing](#contributing)
+
+## Quickstart
+
+Use Node.js 24 and the pnpm version pinned in `package.json`. Run these
+commands from a terminal on the machine where you want to study.
+
+```sh
+git clone https://github.com/CharlieMomo1/slatedock.git
+cd slatedock
 pnpm install --frozen-lockfile
-$env:SLATEDOCK_DIR = 'C:\Courses'
-pnpm dev
+pnpm build
+pnpm start
 ```
 
-Open the URL printed by Vite. Select **Add folder** to register a local
-library, or use the optional SLATEDOCK_DIR setting above. Open a course
-to browse the syllabus, or select **Resume** to continue studying.
-The local Fastify server listens on 127.0.0.1 port 4173.
+Use **Add folder** or **Settings → Connect cloud storage**. To select an
+existing library at launch, use `pnpm start --dir "./courses" --port 4173`.
+Slatedock opens [the local library](http://127.0.0.1:4173) in your default
+browser. Keep the terminal open. Press Ctrl+C to stop the server.
 
-Set SLATEDOCK_DIR to a course folder containing course.json or a library
-whose immediate subfolders contain course.json. Separate multiple paths
-with a semicolon on Windows or a colon on Unix. Use unique manifest slugs.
-Use **Settings → Rescan** after changing files. Only configure trusted course folders,
-since files inside them are served locally. Keep the SQLite database
-outside these folders. SLATEDOCK_DB overrides the default server working
-directory file slatedock.sqlite.
-
-- GET /api/courses lists discovered courses from the local source.
-- GET /api/courses/local/:slug returns the validated manifest.
-- GET /media/local/:slug/* accepts one byte range per request.
-- GET /api/courses/local/:slug/subtitles/:itemId?lang=en&format=json
-  returns SRT cues with start and end in seconds and text. Use format=vtt
-  for a WebVTT track.
-
-## Study controls
-
-Press Ctrl+K or Cmd+K to search course and item titles, readings, and
-transcripts. A transcript result opens the video at the matching cue.
-Use Space to play or pause, J and L to skip ten seconds, C for captions,
-and F for fullscreen. Playback progress saves periodically and on pause.
-Reaching 90% marks a video complete. Use the completion button to undo.
-Readings use the bundled KaTeX renderer in an isolated frame.
-
-Notes accept Markdown. Select a saved timestamp to jump back to it.
-Removing a registered folder deletes its progress and notes from SQLite
-and leaves the archived files intact.
-
-- GET /api/sources lists folders. POST with JSON `{"root":"..."}` adds
-  a folder. DELETE /api/sources/:id removes a registered folder.
-- POST /api/library/rescan refreshes course discovery and the search index.
-- GET /api/search?q=term accepts an optional course slug in `course`.
-- PUT /api/progress/:sourceId/:slug/:itemId saves `completed`,
-  `positionSeconds`, and `durationSeconds`.
-- GET or POST /api/notes/:sourceId/:slug/:itemId lists notes or adds
-  one with `positionSeconds` and `markdown`. DELETE with `?id=...`
-  removes one note.
-
-Run `pnpm typecheck`, `pnpm test`, and `pnpm --filter @slatedock/web exec vite build` from the root.
-
-## Downloading an enrolled course
-
-Start with `pnpm dev` and open **Download course** in the library. Register
-an existing library folder under **Manage folders** if needed. For a source
-configured with multiple SLATEDOCK_DIR paths, the first path is the download
-destination. Choose a parent library, since the downloader creates a new
-subfolder named after the course slug and refuses existing destinations.
-
-Use your own Coursera session for courses you are authorized to archive.
-Paste CAUTH locally or select a Netscape cookies.txt export. Keep the export
-private and remove it when you no longer need it. The service sends CAUTH
-only to the Coursera API. It keeps the session in memory during the job,
-including pauses, and clears it on completion, cancellation or failure.
-Locked items, quizzes and unsupported activities appear in the skip summary.
-
-Choose 540p or 720p and enter subtitle language codes separated by commas.
-Defaults are English, two concurrent files, and four segments per large
-range-capable file. You can revisit /downloads while the server is running.
-Pause preserves completed files and range offsets. Non-range transfers
-restart the interrupted file. Stopping the server ends the session.
-Cancellation removes the temporary job directory. A successful job saves
-course.json and refreshes the library and search index automatically.
-
-The server accepts one active course at a time. POST /api/downloads accepts
-courseUrl, destinationSourceId, either cauth or cookiesTxt, and optional
-resolution, subtitleLangs, concurrency and segments. GET /api/downloads
-returns the latest job. GET /api/downloads/:jobId/events streams progress
-over SSE. POST to /api/downloads/:jobId/pause, /resume or /cancel with
-the corresponding job ID to control the transfer.
-
-## Cloud libraries
-
-Open **Settings → Connect cloud storage**, choose a service, and give the
-library a name. Point it at the parent of your course folders. Each course
-must have a course.json at its top level. Use **Test connection** to check
-folder listing access, then **Connect library** to index it. Use **Rescan**
-to refresh externally changed files. Use distinct course slugs per source.
-
-- **Google Drive** uses a parent folder ID from the Drive URL, or root.
-  Enable the Drive API for your OAuth client. Read-only mode requests
-  drive.readonly. Upload mode requests drive.file, so an upload connection
-  can only see files the app has access to. Use root for a new library.
-- **OneDrive** uses a path relative to the signed-in user's drive. Use a
-  Microsoft OAuth client supporting the common tenant endpoint. Enable
-  delegated Files.Read or Files.ReadWrite and offline_access.
-- **S3** needs a bucket, region, access key ID and secret key. The optional
-  prefix identifies the library. Leave the endpoint blank for AWS or set
-  a path-style S3-compatible endpoint. Allow listing and object reads.
-  Uploads also require object writes and multipart upload permissions.
-- **WebDAV** needs a collection URL and optional credentials and folder
-  path. The server must support PROPFIND, HEAD and byte ranges. Upload
-  destinations also need MKCOL and PUT. Use HTTPS for remote endpoints.
-  HTTP is accepted only for loopback development servers.
-
-For Google Drive and OneDrive, register this exact local redirect URI
-with your OAuth application and sign in from the same machine as Slatedock.
+A library contains one folder per course. Each course has a
+[`course.json` manifest](SPEC.md#24-manifest-generation-coursejson) and files
+at the relative paths listed in that manifest. You can also open a single
+course folder. Use **Settings → Rescan** after editing files externally.
 
 ```text
-http://127.0.0.1:4173/api/cloud/callback
+courses/
+  example-course/
+    course.json
+    01-Introduction/
+      01-Welcome/
+        01-Getting-started/
+          lecture.mp4
+          en.srt
 ```
 
-Enter the client ID and any client secret required by your app registration.
-Use **Sign in** and finish consent in the new tab. Slatedock keeps saved
-cloud connection details in the server user's OS keyring. It must be
-available and unlocked. Disconnecting removes the saved connection, cached
-metadata, notes and progress for the source. Remote files stay in place.
+### Run the packaged CLI
 
-The local SQLite database contains manifests, study data, indexed text
-and a bounded cache of course.json, SRT/VTT, HTML and resource files
-(up to 2 MiB per object and 8 MiB per course for cached file contents).
-Video bytes stream on demand. A restart restores the last indexed library.
+The source build produces a standalone npm package in `packages/server/dist`.
+To try the exact package locally before publication, run these commands
+from the repository root after `pnpm build`.
 
-### Direct-to-Cloud
+```sh
+npm pack ./packages/server/dist
+npx --package=./slatedock-0.1.0.tgz slatedock --dir "./courses" --port 4173
+```
 
-Enable uploads when connecting the source. Choose it under **Download
-course → Download destination**. Only writable cloud sources appear.
-Use an unused course folder. Each completed file is uploaded, checked
-against the remote byte count, and removed from scratch storage. Files
-over 400 MB bypass disk staging. The manifest is uploaded last. A failed
-or canceled job may leave remote files without a manifest. Inspect those
-files before retrying with the same course slug. Connection testing checks
-listing permissions and does not create a test object.
+Once an official release is published to npm, the equivalent command is
+`npx slatedock --dir "./courses" --port 4173`. Verify the package source before
+entering any credentials. No registry publication is required for a source build.
+
+## CLI
+
+```text
+slatedock [--dir <path>] [--port <number>] [--no-open] [--help]
+```
+
+| Option | Behavior |
+| --- | --- |
+| `--dir <path>` | Add a library or course folder for this run. Repeat for multiple folders. |
+| `--port <number>` | Listen on the specified loopback port, from 1 to 65535. Defaults to 4173. |
+| `--no-open` | Print the URL without launching a browser. |
+| `-h`, `--help` | Print usage and exit. |
+
+If you omit `--dir`, `SLATEDOCK_DIR` can supply paths separated by a semicolon
+on Windows or a colon on macOS and Linux. The first configured directory is
+the local download destination for that source. Use unique course slugs
+within each source.
+
+The CLI stores study progress, notes, library configuration, cached metadata
+and the search index in `~/.slatedock/slatedock.sqlite`. Set `SLATEDOCK_DB` to
+choose a different database. Keep it outside your course folders and back it
+up with the server stopped. The app binds to `127.0.0.1` and has no multi-user
+login. Only register trusted folders and keep the server private.
+
+## Study a course
+
+- **Resume** continues your last unfinished activity. Videos are marked
+  complete at 90%. You can change completion manually.
+- **Ctrl+K** or **Cmd+K** searches titles, readings and transcripts across
+  courses. Select a cue or a note timestamp to seek.
+- **Space** plays or pauses, **J** and **L** skip ten seconds, **C** toggles
+  captions, and **F** toggles fullscreen. Playback speeds range from 0.75× to 2×.
+- The sun or moon button switches themes. The first visit follows your
+  system preference. Later visits use the theme saved in this browser
+  for the current address and port.
+
+## Archive an enrolled course
+
+**For personal archival only.** Only save material you are authorized to
+download and retain. Check your enrollment terms and applicable content
+licenses. Do not redistribute course files or use Slatedock to circumvent
+access controls. Locked content and unsupported activities are reported
+as skipped. The downloader does not start graded assessments.
+
+1. Open **Download course** in Slatedock and enter the course URL, such as
+   `https://www.coursera.org/learn/example-course`.
+2. Sign in to your own Coursera account in Chrome or Edge. Open Developer
+   Tools with F12 or the browser menu.
+3. Open **Application → Storage → Cookies**, then select
+   `https://www.coursera.org`. Find `CAUTH` and copy only its value.
+4. Paste the value into the local Slatedock form. Alternatively, select
+   or drop a Netscape-format `cookies.txt` export containing that cookie.
+5. Choose a parent library, video quality and subtitle languages. Select
+   **Start download**. Use **Pause**, **Resume**, or **Cancel** as needed.
+
+Treat the cookie and any export as account credentials. Never paste them
+into issues, logs or screenshots. The downloader uses CAUTH in memory for
+the active job, including pauses, and clears it when the job ends. Remove
+your own exported file when finished. If the session expires, sign in again.
+
+One course runs at a time. Defaults are 720p, English subtitles, two
+concurrent files and four segments per eligible file. You can return to
+`/downloads` while the server runs. Restarting the server ends the job.
+On completion, Slatedock writes the manifest and updates search. Existing
+course directories are protected from replacement.
+
+## Cloud storage
+
+Open **Settings → Connect cloud storage**. Give the source a name and
+select the parent of your course folders. Access is read-only by default.
+Enable **Direct-to-Cloud uploads** before signing in if you want this
+library to appear as a download destination.
+
+For Google Drive and OneDrive, register the redirect URI displayed in
+Settings with your OAuth application. At the default port it is
+`http://127.0.0.1:4173/api/cloud/callback`. Enter your client ID and the
+client secret if required by your registration. Select **Sign in** and
+complete consent on the same machine running Slatedock.
+
+| Service | Configuration |
+| --- | --- |
+| Google Drive | Enable the Drive API. Use the parent folder ID from the Drive URL or leave it blank for the root. Read-only mode requests `drive.readonly`. Upload mode uses `drive.file`, which limits visibility to files the app can access. Start at the root for a new upload library. |
+| OneDrive | Use a Microsoft app registration supporting the common tenant endpoint and delegated `offline_access` with `Files.Read` or `Files.ReadWrite`. Enter the folder path relative to your drive. |
+| S3-compatible | Enter bucket, region, optional key prefix, access key ID and secret. Leave endpoint blank for AWS or enter a path-style endpoint for compatible services. Grant listing and reading, plus object and multipart writes for uploads. |
+| WebDAV | Enter the collection URL, optional credentials and relative folder. The server must support PROPFIND, HEAD and byte ranges. Uploads require MKCOL and PUT. Use HTTPS for remote endpoints. HTTP is accepted on loopback only. |
+
+Choose **Test connection** to check folder listing, then **Connect library**
+to save and index the source. Testing does not write an object. Saved
+credentials use the operating system keyring, which must be available and
+unlocked. Removing a source deletes its saved settings, progress and notes.
+Course files remain in storage.
+
+The local cache holds small manifests, subtitles, HTML and reading resources
+up to 2 MiB per file and 8 MiB per course, in addition to indexed text.
+Videos stream on demand. Local courses work offline. Cloud media needs
+a connection.
+
+For Direct-to-Cloud, Slatedock uploads one file at a time, verifies its
+remote size, then removes the staged file. Files larger than 400 MB bypass
+disk staging. The manifest is uploaded last. A failed or canceled job can
+leave partial files in cloud storage. Inspect the destination before retrying.
+
+## Contributing
+
+Issues and pull requests are welcome. For a bug report, include your OS,
+Node version, source type, reproduction steps and expected behavior. Redact
+private paths, cookies, keys, signed URLs and course content.
+
+1. Fork the project and create a focused branch.
+2. Install dependencies with `pnpm install --frozen-lockfile`.
+3. Run `pnpm dev` for Vite and the Fastify API. Development uses port 4173
+   for the API and defaults to `packages/server/slatedock.sqlite`.
+4. Add tests for the behavior you change. Use synthetic courses and mocked
+   cloud services. Never commit account credentials or licensed course files.
+5. Run the checks below and describe the results in your pull request.
+
+```sh
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm start --no-open
+```
+
+The shared manifest and provider types live in `packages/shared`. Server
+routes, storage and the downloader live in `packages/server`. The React app
+lives in `packages/web`. See [SPEC.md](SPEC.md) for the project roadmap.
+
+## License
+
+[MIT](LICENSE) covers Slatedock's source code. Course materials retain
+their own licenses and copyright.

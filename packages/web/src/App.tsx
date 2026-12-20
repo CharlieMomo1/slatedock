@@ -11,6 +11,8 @@ import {
   LibraryBig,
   Search,
   Settings,
+  Sun,
+  Moon,
   PanelLeft,
   PlayCircle,
   MonitorPlay,
@@ -86,16 +88,15 @@ function SearchBox() {
   );
 }
 function Sources() {
-  const { data } =
-    useData<
-      {
-        id: string;
-        root?: string;
-        managed?: boolean;
-        type: string;
-        name?: string;
-      }[]
-    >("/api/sources");
+  const { data } = useData<
+    {
+      id: string;
+      root?: string;
+      managed?: boolean;
+      type: string;
+      name?: string;
+    }[]
+  >("/api/sources");
   const [root, set] = useState("");
   const [status, show] = useState("");
   async function update(url: string, method: string, body?: unknown) {
@@ -480,6 +481,20 @@ function Course({
   );
 }
 export function App() {
+  const [dark, setDark] = useState(
+    () => document.documentElement.dataset.theme === "dark",
+  );
+  const themeLabel = dark ? "Switch to light mode" : "Switch to dark mode";
+  function toggleTheme() {
+    const theme = dark ? "light" : "dark";
+    document.documentElement.dataset.theme = theme;
+    setDark(!dark);
+    try {
+      localStorage.setItem("slatedock.theme", theme);
+    } catch {
+      /* Storage can be disabled. */
+    }
+  }
   const [, route, source, slug, , item] = location.pathname.split("/");
   const [modal, open] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -506,13 +521,27 @@ export function App() {
           <LibraryBig />
           Slatedock
         </a>
-        <button className="search" onClick={() => open("search")}>
+        <button
+          aria-label="Search library"
+          className="search"
+          onClick={() => open("search")}
+        >
           <Search />
-          Search library<kbd>⌘ / Ctrl K</kbd>
+          <span>Search library</span>
+          <kbd>⌘ / Ctrl K</kbd>
         </button>
-        <button aria-label="Settings" onClick={() => open("settings")}>
-          <Settings />
-        </button>
+        <div className="actions">
+          <button
+            title={themeLabel}
+            aria-label={themeLabel}
+            onClick={toggleTheme}
+          >
+            {dark ? <Sun /> : <Moon />}
+          </button>
+          <button aria-label="Settings" onClick={() => open("settings")}>
+            <Settings />
+          </button>
+        </div>
       </header>
       {route === "downloads" ? (
         <Downloads settings={() => open("settings")} />

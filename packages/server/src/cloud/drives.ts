@@ -23,7 +23,6 @@ const folderMime = "application/vnd.google-apps.folder";
 const enc = encodeURIComponent;
 const json = { "Content-Type": "application/json" };
 const folder = (e: Entry) => !!e.folder || e.mimeType === folderMime;
-export const callback = "http://127.0.0.1:4173/api/cloud/callback";
 export function oauth(config: Config) {
   const google = config.type === "gdrive";
   const ms = "https://login.microsoftonline.com/common/oauth2/v2.0/";

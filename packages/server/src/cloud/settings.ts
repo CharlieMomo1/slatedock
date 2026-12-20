@@ -5,7 +5,6 @@ import { CachedProvider, CloudProvider, parts, type Config } from "./base.js";
 import {
   GoogleDriveProvider,
   OneDriveProvider,
-  callback,
   exchange,
   oauth,
 } from "./drives.js";
@@ -39,6 +38,12 @@ export async function cloudSettings(
   request: typeof fetch,
   store = vault,
 ) {
+  function callback() {
+    const address = app.server.address();
+    const port = address && typeof address !== "string" ? address.port : 4173;
+    return "http://127.0.0.1:" + port + "/api/cloud/callback";
+  }
+  app.get("/api/cloud/redirect", () => ({ url: callback() }));
   const pending = new Map<string, Pending>();
   const connected = new Map<string, CachedProvider>();
   const saved = new Map<
@@ -131,7 +136,7 @@ export async function cloudSettings(
     const params = new URLSearchParams({
       response_type: "code",
       client_id: c.clientId,
-      redirect_uri: callback,
+      redirect_uri: callback(),
       scope: settings.scope,
       state,
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
@@ -162,7 +167,7 @@ export async function cloudSettings(
             code,
             code_verifier: slot.verifier,
             grant_type: "authorization_code",
-            redirect_uri: callback,
+            redirect_uri: callback(),
           },
           request,
         );

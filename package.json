@@ -3,21 +3,24 @@
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "scripts": {
     "dev": "pnpm -r --parallel run dev",
+    "build": "pnpm --filter @slatedock/web exec vite build --outDir ../server/dist/web --emptyOutDir && node scripts/build.mjs",
+    "start": "node packages/server/dist/cli.js",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test packages/server/test/*.test.ts"
   },
   "devDependencies": {
-    "typescript": "^5.9",
-    "tsx": "^4",
-    "prettier": "^3",
-    "@types/node": "^22",
     "@types/better-sqlite3": "^7",
     "@types/mime-types": "^3",
+    "@types/node": "^22",
     "@types/react": "^19",
-    "@types/react-dom": "^19"
+    "@types/react-dom": "^19",
+    "esbuild": "^0.28.2",
+    "prettier": "^3",
+    "tsx": "^4",
+    "typescript": "^5.9"
   }
 }

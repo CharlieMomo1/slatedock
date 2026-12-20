@@ -27,7 +27,7 @@ export function reading(reply: FastifyReply, data: Buffer) {
   const $ = load(data.toString());
   $("script,base,iframe,object,embed,meta[http-equiv]").remove();
   $("head").append(
-    '<link rel="stylesheet" href="/api/math/katex.min.css"><style>body{font:17px/1.7 system-ui;color:#20334b;margin:24px;overflow-wrap:anywhere}img{max-width:100%}pre{overflow:auto}</style>',
+    '<link rel="stylesheet" href="/api/math/katex.min.css"><style>body{font:17px/1.7 system-ui;color:#20334b;margin:24px;overflow-wrap:anywhere}img{max-width:100%}pre{overflow:auto}@media(prefers-color-scheme:dark){html{color-scheme:dark;background:#152237}body{color:#edf3fd}a{color:#8ebdff}}</style>',
   );
   $("body")
     .append(`<script nonce="${nonce}" src="/api/math/katex.min.js"></script><script nonce="${nonce}" src="/api/math/contrib/auto-render.min.js"></script>

@@ -1,14 +1,19 @@
 @import "tailwindcss";
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
 :root {
+  color-scheme: light;
+  --surface: light-dark(white, #152237);
   font:
     16px/1.5 "Segoe UI",
     system-ui,
     sans-serif;
-  color: #172943;
-  background: #f6f8fc;
-  --blue: #075cd5;
-  --line: #dce3ed;
-  --wash: #edf5ff;
+  color: light-dark(#172943, #edf3fd);
+  background: light-dark(#f6f8fc, #0c1524);
+  --blue: light-dark(#075cd5, #8ebdff);
+  --line: light-dark(#dce3ed, #34465f);
+  --wash: light-dark(#edf5ff, #203959);
 }
 body {
   margin: 0;
@@ -66,7 +71,7 @@ button:disabled {
   cursor: default;
 }
 .primary {
-  background: var(--blue);
+  background: #075cd5;
   color: white;
 }
 .primary:hover {
@@ -88,7 +93,7 @@ nav,
 }
 header,
 .courseBar {
-  background: white;
+  background: var(--surface);
   padding: 14px clamp(16px, 4vw, 70px);
   border-bottom: 1px solid var(--line);
 }
@@ -105,8 +110,8 @@ header {
   height: 29px !important;
 }
 .search {
-  background: #f4f7fb;
-  color: #50617b;
+  background: light-dark(#f4f7fb, #111e31);
+  color: light-dark(#50617b, #b6c7e0);
   justify-content: start;
   width: min(440px, 50%);
   border: 1px solid var(--line);
@@ -118,7 +123,7 @@ kbd {
   border: 1px solid var(--line);
   padding: 2px 7px;
   border-radius: 5px;
-  background: white;
+  background: var(--surface);
 }
 main {
   max-width: 1080px;
@@ -158,7 +163,7 @@ h3 {
 }
 small,
 p {
-  color: #56657b;
+  color: light-dark(#56657b, #afc0d8);
 }
 small,
 b {
@@ -184,7 +189,7 @@ article,
 .panel,
 iframe {
   border: 1px solid var(--line);
-  background: white;
+  background: var(--surface);
   border-radius: 14px;
   overflow: hidden;
 }
@@ -261,10 +266,10 @@ progress {
   margin: 9px 0 15px;
 }
 progress::-webkit-progress-bar {
-  background: #e8edf6;
+  background: light-dark(#e8edf6, #34465f);
 }
 progress::-webkit-progress-value {
-  background: var(--blue);
+  background: #075cd5;
 }
 .empty {
   text-align: center;
@@ -276,6 +281,7 @@ progress::-webkit-progress-value {
   color: var(--blue);
 }
 dialog {
+  background: var(--surface);
   margin: auto;
   width: min(620px, 95vw);
   max-height: 80vh;
@@ -298,7 +304,7 @@ dialog .row {
 input,
 textarea {
   width: 100%;
-  border: 1px solid #bfcddd;
+  border: 1px solid light-dark(#bfcddd, #50627d);
   padding: 11px 14px;
   border-radius: 8px;
   margin: 8px 0 14px;
@@ -340,7 +346,7 @@ nav {
   margin-left: auto;
 }
 aside {
-  background: white;
+  background: var(--surface);
   border-right: 1px solid var(--line);
   width: clamp(295px, 27vw, 390px);
   height: 100dvh;
@@ -363,7 +369,7 @@ summary {
   font-weight: 600;
 }
 summary::marker {
-  color: #6c7b93;
+  color: light-dark(#6c7b93, #96afce);
 }
 .module details {
   border-top: 1px solid var(--line);
@@ -378,13 +384,13 @@ summary::marker {
   gap: 7px;
 }
 .lesson a {
-  color: #34445a;
+  color: light-dark(#34445a, #d6e3f5);
   font-weight: 450;
   flex: 1;
   overflow-wrap: anywhere;
 }
 .lesson:hover {
-  background: #f1f6fc;
+  background: light-dark(#f1f6fc, #1e3450);
 }
 .selected a {
   color: var(--blue);
@@ -425,8 +431,8 @@ aside .lesson {
   font-size: 28px;
 }
 .complete {
-  color: #06734e;
-  background: #dcf8ed;
+  color: light-dark(#06734e, #84e5bd);
+  background: light-dark(#dcf8ed, #133e35);
 }
 video,
 iframe {
@@ -452,7 +458,7 @@ video {
 }
 .tabs button {
   border-radius: 0;
-  color: #42536b;
+  color: light-dark(#42536b, #bdcce1);
   padding: 12px 16px;
 }
 .tabs button[aria-pressed="true"] {
@@ -476,7 +482,7 @@ video {
   align-items: start;
   font-size: 16px;
   font-weight: 400;
-  color: #233955;
+  color: light-dark(#233955, #d0e1fb);
   gap: 20px;
   padding: 12px;
 }
@@ -498,7 +504,7 @@ video {
 }
 .note pre {
   overflow: auto;
-  background: #edf2f8;
+  background: light-dark(#edf2f8, #101d30);
   padding: 12px;
 }
 .file {
@@ -506,7 +512,7 @@ video {
   justify-content: start;
 }
 [role="alert"] {
-  color: #a93026;
+  color: light-dark(#a93026, #ffa79c);
   padding: 10px;
 }
 @media (max-width: 780px) {
@@ -584,7 +590,7 @@ video {
 .downloads select {
   display: block;
   width: 100%;
-  border: 1px solid #bfcddd;
+  border: 1px solid light-dark(#bfcddd, #50627d);
   margin: 8px 0 12px;
 }
 .downloads .columns {
@@ -599,7 +605,7 @@ video {
   justify-content: center;
   gap: 10px;
   border: 1px dashed #759bc9;
-  background: #f3f8ff;
+  background: light-dark(#f3f8ff, #162b45);
   color: var(--blue);
   padding: 16px;
   cursor: pointer;
@@ -636,7 +642,7 @@ video {
 .cloud {
   margin: 18px 0 26px;
   padding: 14px;
-  background: #f6f9ff;
+  background: light-dark(#f6f9ff, #101d30);
   border: 1px solid var(--line);
   border-radius: 10px;
 }
@@ -648,7 +654,7 @@ video {
   vertical-align: middle;
 }
 .cloud select {
-  background: white;
+  background: var(--surface);
   width: 100%;
   margin: 16px 0;
 }
@@ -658,7 +664,7 @@ video {
   font-weight: 600;
 }
 .cloud label input {
-  background: white;
+  background: var(--surface);
   font-weight: 400;
 }
 .cloud input[type="checkbox"] {
@@ -676,4 +682,31 @@ video {
 }
 .cloud fieldset {
   min-width: 0;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.actions button {
+  padding: 10px;
+}
+.actions button:focus-visible,
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
+select option {
+  color: light-dark(#172943, #edf3fd);
+  background: var(--surface);
+}
+@media (max-width: 460px) {
+  .search span {
+    display: none;
+  }
+  .search {
+    margin-left: auto;
+  }
 }

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { Cloud, ShieldCheck } from "lucide-react";
-import { api } from "./api.js";
+import { api, useData } from "./api.js";
 export const labels: Record<string, string> = {
   local: "Local",
   gdrive: "Google Drive",
@@ -9,6 +9,7 @@ export const labels: Record<string, string> = {
   webdav: "WebDAV",
 };
 export function CloudForm() {
+  const redirect = useData<{ url: string }>("/api/cloud/redirect");
   const [type, change] = useState("gdrive");
   const [writable, allow] = useState(false);
   const [ticket, remember] = useState("");
@@ -157,7 +158,7 @@ export function CloudForm() {
           {drive ? (
             <>
               <p>Register this redirect URI in your OAuth app.</p>
-              <code>http://127.0.0.1:4173/api/cloud/callback</code>
+              <code>{redirect.data?.url ?? "Loading…"}</code>
               {field("clientId", "OAuth client ID", "", false, true)}
               {field(
                 "clientSecret",
