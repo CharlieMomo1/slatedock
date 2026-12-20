@@ -3,12 +3,14 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@slatedock/shared": "workspace:*",
+    "@tailwindcss/vite": "^4",
+    "lucide-react": "^0.545.0",
     "react": "^19",
     "react-dom": "^19",
-    "lucide-react": "^0.545.0",
-    "vite": "^6",
+    "react-markdown": "^10.1.0",
     "tailwindcss": "^4",
-    "@tailwindcss/vite": "^4"
+    "vite": "^6"
   },
   "scripts": {
     "dev": "vite"

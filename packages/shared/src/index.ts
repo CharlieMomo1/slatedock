@@ -51,6 +51,7 @@ export const manifestSchema = z.object({
       name: str,
       courseraType: str,
       reason: str,
+      url: str.optional(),
       module: str.optional(),
       lesson: str.optional(),
     }),

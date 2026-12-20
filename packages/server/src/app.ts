@@ -1,7 +1,9 @@
 import { Readable } from "node:stream";
 import Fastify from "fastify";
 import { parseSrt, srtToVtt, type StorageProvider } from "@slatedock/shared";
-import { loadCourse } from "./local.js";
+import { registerLibrary, key } from "./library.js";
+import { openDatabase } from "./db.js";
+import { reading, mathAssets } from "./reading.js";
 
 export function parseRange(header: string, size: number) {
   const match = /^bytes=(\d*)-(\d*)$/i.exec(header);
@@ -14,41 +16,27 @@ export function parseRange(header: string, size: number) {
   return start <= end ? { start, end } : null;
 }
 type Params = { sourceId: string; slug: string };
-export async function buildApp(providers: StorageProvider[]) {
+export async function buildApp(
+  providers: StorageProvider[],
+  db = openDatabase(":memory:"),
+) {
   const app = Fastify();
-  const library = new Map<
-    string,
-    {
-      provider: StorageProvider;
-      root: string;
-      manifest: Awaited<ReturnType<typeof loadCourse>>;
-    }
-  >();
-  const key = ({ sourceId, slug }: Params) => JSON.stringify([sourceId, slug]);
-  for (const provider of providers) {
-    for (const { slug, rootPath } of await provider.listCourses()) {
-      const id = key({ sourceId: provider.id, slug });
-      if (library.has(id)) throw Error("Duplicate course " + id);
-      library.set(id, {
-        provider,
-        root: rootPath,
-        manifest: await loadCourse(provider, rootPath),
-      });
-    }
-  }
-  app.get("/api/courses", () =>
-    Array.from(library.values(), ({ provider, manifest }) => ({
-      sourceId: provider.id,
-      course: manifest.course,
-      stats: manifest.stats,
-    })),
-  );
+  app.addHook("onClose", async () => {
+    db.close();
+  });
+  app.addHook("onRequest", async (req, reply) => {
+    if (!["localhost", "127.0.0.1", "[::1]"].includes(req.hostname))
+      return reply.code(403).send();
+    if (
+      req.headers["sec-fetch-site"] === "cross-site" &&
+      !req.url.startsWith("/api/math/") &&
+      !req.url.startsWith("/media/")
+    )
+      return reply.code(403).send();
+  });
+  mathAssets(app);
+  const library = await registerLibrary(app, providers, db);
   const base = "/api/courses/:sourceId/:slug";
-  app.get<{ Params: Params }>(
-    base,
-    (req, reply) =>
-      library.get(key(req.params))?.manifest ?? reply.code(404).send(),
-  );
   app.get<{
     Params: Params & { itemId: string };
     Querystring: { lang?: string; format?: string };
@@ -80,11 +68,18 @@ export async function buildApp(providers: StorageProvider[]) {
         file = req.params["*"];
       const info = await provider.statFile(root, file).catch(() => null);
       if (!info) return reply.code(404).send();
+      if (
+        info.contentType === "text/html" &&
+        (req.query as { reading?: string }).reading === "1"
+      )
+        return reading(reply, await provider.readFile(root, file));
       const { size, contentType } = info;
       reply
         .header("Accept-Ranges", "bytes")
-        .header("X-Content-Type-Options", "nosniff")
-        .header("Content-Security-Policy", "sandbox");
+        .header("X-Content-Type-Options", "nosniff");
+      // Chromium's built-in PDF viewer cannot run in a sandboxed document.
+      if (contentType !== "application/pdf")
+        reply.header("Content-Security-Policy", "sandbox");
       const range =
         req.headers.range === undefined
           ? undefined

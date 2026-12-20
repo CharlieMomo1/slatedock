@@ -149,3 +149,128 @@ test("SQLite constraints, FTS5 and cascade", (t) => {
   db.exec("DELETE FROM sources");
   assert.equal(db.prepare("SELECT * FROM search").get(), undefined);
 });
+test("study API persists progress and notes, indexes courses, readings and cue times", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "study-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const reading = {
+    ...item,
+    name: "Essay",
+    id: "two",
+    type: "reading",
+    files: {
+      ...item.files,
+      video: null,
+      subtitles: [],
+      readingHtml: "page.html",
+    },
+  };
+  const course = {
+    ...manifest,
+    modules: [
+      {
+        ...entry,
+        lessons: [
+          { ...entry, items: [{ ...item, name: "Introduction" }, reading] },
+        ],
+      },
+    ],
+  };
+  await writeFile(join(root, "course.json"), JSON.stringify(course));
+  await writeFile(join(root, "en.srt"), srt);
+  await writeFile(
+    join(root, "page.html"),
+    "<script>bad()</script><p>Calculus $x$</p>",
+  );
+  const db = join(root, "../" + root.split(/[\\/]/).pop() + ".sqlite");
+  const app = await buildApp([], openDatabase(db));
+  const added = await app.inject({
+    method: "POST",
+    url: "/api/sources",
+    payload: { root },
+  });
+  assert.equal(added.statusCode, 200);
+  const id = added.json().id;
+  const base = "/" + id + "/demo";
+  const url = "/api/progress" + base + "/one";
+  const payload = {
+    completed: true,
+    positionSeconds: 92,
+    durationSeconds: 100,
+  };
+  assert.equal(
+    (await app.inject({ method: "PUT", url, payload })).statusCode,
+    200,
+  );
+  assert.equal(
+    (
+      await app.inject({
+        method: "PUT",
+        url,
+        payload: { ...payload, positionSeconds: -1 },
+      })
+    ).statusCode,
+    400,
+  );
+  assert.equal(
+    (await app.inject({ method: "PUT", url: url + "x", payload })).statusCode,
+    404,
+  );
+  const notes = "/api/notes" + base + "/one";
+  const note = (
+    await app.inject({
+      method: "POST",
+      url: notes,
+      payload: { positionSeconds: 4, markdown: "**Hi**" },
+    })
+  ).json()[0];
+  assert.equal(note.markdown, "**Hi**");
+  await app.close();
+  const again = await buildApp([], openDatabase(db));
+  t.after(async () => {
+    await again.close();
+    await rm(db, { force: true });
+  });
+  assert.deepEqual(
+    (await again.inject("/api/courses" + base)).json().progress.one,
+    payload,
+  );
+  assert.equal((await again.inject("/api/courses")).json()[0].resume, "two");
+  assert.equal((await again.inject(notes)).json().length, 1);
+  assert.equal(
+    (
+      await again.inject({ method: "DELETE", url: notes + "?id=" + note.id })
+    ).json().length,
+    0,
+  );
+  for (const [q, itemId] of [
+    ["Intro", "one"],
+    ["Calculus", "two"],
+    ["Hello", "one"],
+    ["Demo", ""],
+  ]) {
+    const result = (await again.inject("/api/search?q=" + q)).json()[0];
+    assert.equal(result.itemId, itemId);
+    if (q === "Hello") assert.equal(result.seconds, 1.25);
+  }
+  const html = await again.inject("/media" + base + "/page.html?reading=1");
+  assert.match(html.body, /^<!doctype html>/i);
+  assert.match(html.body, /renderMathInElement/);
+  assert.doesNotMatch(html.body, /bad\(\)/);
+  assert.match(String(html.headers["content-security-policy"]), /nonce-/);
+  for (const asset of [
+    "katex.min.js",
+    "contrib/auto-render.min.js",
+    "katex.min.css",
+  ])
+    assert.equal((await again.inject("/api/math/" + asset)).statusCode, 200);
+  await writeFile(join(root, "page.html"), "Geometry");
+  await again.inject({ method: "POST", url: "/api/library/rescan" });
+  assert.deepEqual((await again.inject("/api/search?q=Calculus")).json(), []);
+  assert.equal((await again.inject("/api/search?q=Geometry")).json().length, 1);
+  assert.equal(
+    (await again.inject({ method: "DELETE", url: "/api/sources/" + id }))
+      .statusCode,
+    204,
+  );
+  assert.deepEqual((await again.inject("/api/courses")).json(), []);
+});
