@@ -1,0 +1,151 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile, mkdir, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { manifestSchema, parseSrt, srtToVtt } from "@slatedock/shared";
+import { buildApp } from "../src/app.js";
+import { LocalProvider } from "../src/local.js";
+import { openDatabase } from "../src/db.js";
+
+const srt =
+  "\ufeff1\r\n00:00:01,250 --> 00:00:02,000\r\nHello\r\nworld\r\n\r\nbroken";
+const entry = {
+  id: "one",
+  name: "Demo",
+  slug: "demo",
+  index: 1,
+  folder: "demo",
+};
+const item = {
+  ...entry,
+  type: "video",
+  courseraType: "Lecture",
+  url: "",
+  files: {
+    video: "film.mp4",
+    subtitles: [{ language: "en", path: "en.srt" }],
+    readingHtml: null,
+    attachments: [],
+  },
+};
+const manifest = {
+  course: { ...entry, url: "", downloadedAt: "", references: [] },
+  stats: {
+    modules: 1,
+    lessons: 1,
+    lectures: 1,
+    supplements: 0,
+    totalFiles: 2,
+    totalBytes: 100,
+    videos: 1,
+    subtitles: 1,
+    readings: 0,
+    attachments: 0,
+    unavailableAttachments: 0,
+  },
+  modules: [{ ...entry, lessons: [{ ...entry, items: [item] }] }],
+  sharedFiles: {},
+  notDownloadedItems: [],
+};
+
+test("SRT timestamps, multiline text and malformed blocks", () => {
+  assert.deepEqual(parseSrt(srt), [
+    { start: 1.25, end: 2, text: "Hello\nworld" },
+  ]);
+  assert.equal(
+    srtToVtt(srt),
+    "WEBVTT\n\n00:00:01.250 --> 00:00:02.000\nHello\nworld\n\n",
+  );
+});
+test("rejects malformed nested manifests", () => {
+  assert.throws(() => manifestSchema.parse({ ...manifest, modules: [entry] }));
+});
+test("local library", async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "slatedock-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, "folder");
+  await mkdir(root);
+  await writeFile(join(root, "course.json"), JSON.stringify(manifest));
+  await writeFile(join(root, "film.mp4"), "abcdef");
+  await writeFile(join(root, "en.srt"), srt);
+  await writeFile(join(base, "secret"), "private");
+  await symlink(base, join(root, "outside"), "junction");
+  const provider = new LocalProvider("local", [base]);
+  const app = await buildApp([provider]);
+  t.after(() => app.close());
+  const url = "/media/local/demo/film.mp4";
+  await t.test("course and subtitles", async () => {
+    const api = "/api/courses/local/demo";
+    assert.equal((await app.inject(api)).json().course.name, "Demo");
+    assert.deepEqual(
+      (await app.inject(api + "/subtitles/one?format=json")).json(),
+      parseSrt(srt),
+    );
+    assert.equal(
+      (await app.inject(api + "/subtitles/one?format=vtt")).body,
+      srtToVtt(srt),
+    );
+  });
+  await t.test("containment", async () => {
+    for (const file of [
+      "../secret",
+      "..\\secret",
+      "outside/secret",
+      "C:\\secret",
+      "film.mp4:stream",
+    ])
+      await assert.rejects(provider.readFile(root, file));
+    assert.equal(
+      (await app.inject("/media/local/demo/outside/secret")).statusCode,
+      404,
+    );
+  });
+  await t.test("full body and HEAD", async () => {
+    const res = await app.inject(url);
+    assert.equal(res.body, "abcdef");
+    assert.equal(res.headers["content-type"], "video/mp4");
+    assert.equal(res.headers["accept-ranges"], "bytes");
+    const head = await app.inject({ url, method: "HEAD" });
+    assert.equal(head.body, "");
+    assert.equal(head.headers["content-length"], "6");
+  });
+  for (const [range, body, bounds] of [
+    ["1-3", "bcd", "1-3"],
+    ["4-", "ef", "4-5"],
+    ["-3", "def", "3-5"],
+    ["5-99", "f", "5-5"],
+  ]) {
+    await t.test(range, async () => {
+      const res = await app.inject({
+        url,
+        headers: { range: "bytes=" + range },
+      });
+      assert.equal(res.statusCode, 206);
+      assert.equal(res.headers["content-range"], "bytes " + bounds + "/6");
+      assert.equal(res.body, body);
+    });
+  }
+  for (const range of ["6-", "3-2", "-0", "0-1,3-4", "oops"]) {
+    const res = await app.inject({ url, headers: { range: "bytes=" + range } });
+    assert.equal(res.statusCode, 416);
+    assert.equal(res.headers["content-range"], "bytes */6");
+  }
+});
+test("SQLite constraints, FTS5 and cascade", (t) => {
+  const db = openDatabase(":memory:");
+  t.after(() => db.close());
+  db.exec(
+    "INSERT INTO sources VALUES('s','local','dir'); INSERT INTO courses VALUES('s','demo','{}'); INSERT INTO search(source_id,slug,transcript) VALUES('s','demo','hello world')",
+  );
+  assert.ok(
+    db.prepare("SELECT * FROM search WHERE search MATCH 'hello'").get(),
+  );
+  assert.throws(() =>
+    db.exec(
+      "INSERT INTO progress(source_id,slug,item_id,completed) VALUES('s','demo','i',2)",
+    ),
+  );
+  db.exec("DELETE FROM sources");
+  assert.equal(db.prepare("SELECT * FROM search").get(), undefined);
+});

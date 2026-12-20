@@ -1,0 +1,16 @@
+{
+  "name": "@slatedock/web",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "react": "^19",
+    "react-dom": "^19",
+    "lucide-react": "^0.545.0",
+    "vite": "^6",
+    "tailwindcss": "^4",
+    "@tailwindcss/vite": "^4"
+  },
+  "scripts": {
+    "dev": "vite"
+  }
+}
