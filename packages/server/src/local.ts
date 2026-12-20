@@ -16,7 +16,7 @@ export class LocalProvider implements StorageProvider {
   private roots = new Set<string>();
   constructor(
     readonly id: string,
-    private directories: string[],
+    readonly directories: string[],
   ) {}
   async listCourses() {
     const courses = [];

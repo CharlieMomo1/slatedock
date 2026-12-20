@@ -562,3 +562,74 @@ video {
     padding: 9px;
   }
 }
+.downloads {
+  max-width: 790px;
+}
+.downloads .panel {
+  padding: clamp(18px, 4vw, 38px);
+  border-radius: 16px;
+  margin-top: 22px;
+}
+.downloads label {
+  display: block;
+  font-weight: 600;
+  min-width: 0;
+}
+.downloads input,
+.downloads select {
+  font-weight: 400;
+  color: inherit;
+  font-size: 15px;
+}
+.downloads select {
+  display: block;
+  width: 100%;
+  border: 1px solid #bfcddd;
+  margin: 8px 0 12px;
+}
+.downloads .columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  margin-top: 14px;
+}
+.downloads .drop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 1px dashed #759bc9;
+  background: #f3f8ff;
+  color: var(--blue);
+  padding: 16px;
+  cursor: pointer;
+  border-radius: 10px;
+}
+.downloads .drop:focus-within {
+  outline: 2px solid var(--blue);
+}
+.privacy,
+.downloads dialog p {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+}
+.downloads details {
+  margin: 16px 0 24px;
+}
+.job {
+  overflow-wrap: anywhere;
+}
+.home > .row,
+.home nav {
+  flex-wrap: wrap;
+}
+@media (max-width: 560px) {
+  .downloads .columns {
+    grid-template-columns: 1fr;
+  }
+  .home nav {
+    margin: 0;
+  }
+}

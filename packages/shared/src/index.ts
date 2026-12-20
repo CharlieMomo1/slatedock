@@ -59,3 +59,23 @@ export const manifestSchema = z.object({
   notes: z.unknown().optional(),
 });
 export type CourseManifest = z.infer<typeof manifestSchema>;
+export interface DownloadStatus {
+  jobId: string;
+  slug: string;
+  sourceId: string;
+  status:
+    | "crawling"
+    | "downloading"
+    | "paused"
+    | "saving"
+    | "completed"
+    | "failed"
+    | "canceled";
+  current: string;
+  total: number;
+  completed: number;
+  mbps: number;
+  eta: number | null;
+  skipped: string[];
+  message?: string;
+}

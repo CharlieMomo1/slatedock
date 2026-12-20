@@ -1,3 +1,4 @@
+import { registerDownloads } from "./download/jobs.js";
 import type { FastifyInstance } from "fastify";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
@@ -49,6 +50,7 @@ export async function registerLibrary(
   app: FastifyInstance,
   providers: StorageProvider[],
   db: Database.Database,
+  request = fetch,
 ) {
   const library = new Map<string, Course>();
   const stored = db
@@ -98,8 +100,23 @@ export async function registerLibrary(
   }
   await scan();
   let busy = false;
+  const downloading = registerDownloads(
+    app,
+    (id) => {
+      if (busy) return undefined;
+      const p = providers.find((p) => p.id === id);
+      return p instanceof LocalProvider ? p.directories[0] : sources.get(id);
+    },
+    scan,
+    request,
+  );
   app.get("/api/sources", () => [
-    ...providers.map((p) => ({ id: p.id, type: p.type, managed: true })),
+    ...providers.map((p) => ({
+      id: p.id,
+      type: p.type,
+      managed: true,
+      root: p instanceof LocalProvider ? p.directories[0] : undefined,
+    })),
     ...Array.from(sources, ([id, root]) => ({ id, root, type: "local" })),
   ]);
   app.route<{ Body: { root?: string }; Params: { id: string } }>({
@@ -113,7 +130,7 @@ export async function registerLibrary(
         !req.headers["content-type"]?.startsWith("application/json")
       )
         return reply.code(400).send();
-      if (busy) return reply.code(409).send();
+      if (busy || downloading()) return reply.code(409).send();
       busy = true;
       const id = randomUUID();
       sources.set(id, path);
@@ -134,7 +151,7 @@ export async function registerLibrary(
     },
   });
   app.delete<{ Params: { id: string } }>("/api/sources/:id", (req, reply) => {
-    if (busy) return reply.code(409).send();
+    if (busy || downloading()) return reply.code(409).send();
     const { id } = req.params;
     if (!sources.delete(id)) return reply.code(404).send();
     db.prepare("DELETE FROM sources WHERE id=?").run(id);
@@ -142,7 +159,7 @@ export async function registerLibrary(
     return reply.code(204).send();
   });
   app.post("/api/library/rescan", async (_, reply) => {
-    if (busy) return reply.code(409).send();
+    if (busy || downloading()) return reply.code(409).send();
     busy = true;
     try {
       await scan();

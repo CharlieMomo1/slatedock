@@ -1,0 +1,487 @@
+import { load } from "cheerio";
+import type { CourseManifest } from "@slatedock/shared";
+import { Control, DownloadError, type Remote } from "./transfer.js";
+
+export type Options = {
+  slug: string;
+  resolution: number;
+  subtitleLangs: string[];
+  segments: number;
+  concurrency: number;
+  destinationSourceId: string;
+};
+export type Task = {
+  path: string;
+  data?: string;
+  remote?: Remote;
+  unavailable?: () => void;
+};
+type RecordData = Record<string, any>;
+const origin = "https://www.coursera.org";
+const encode = encodeURIComponent;
+export function slugFrom(value: string) {
+  const url = new URL(value);
+  const slug = /^\/learn\/([a-z0-9][a-z0-9-]{0,149})(?:\/|$)/.exec(
+    url.pathname,
+  )?.[1];
+  if (
+    !slug ||
+    !["https://coursera.org", origin].includes(url.origin) ||
+    url.username ||
+    url.password
+  )
+    throw Error();
+  return slug;
+}
+export function auth(body: RecordData) {
+  let value = body.cauth?.trim();
+  if (body.cookiesTxt) {
+    if (value) throw Error();
+    for (const line of body.cookiesTxt.split(/\r?\n/)) {
+      const fields = line.replace(/^#HttpOnly_/, "").split("\t");
+      if (
+        /^\.?(www\.)?coursera\.org$/i.test(fields[0]) &&
+        fields[5] === "CAUTH"
+      ) {
+        value = fields[6];
+        break;
+      }
+    }
+  }
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value.length > 8192 ||
+    !/^[\x21-\x7e]+$/.test(value) ||
+    /[;,"\\]/.test(value)
+  )
+    throw Error();
+  return value;
+}
+function renderCml(xml: string) {
+  const $ = load(xml, { xml: true });
+  $("script,style,iframe,object,embed").remove();
+  $("*").each((_, node) => {
+    if (!("attribs" in node)) return;
+    const el = $(node),
+      name = node.name;
+    const attrs = el.attr() ?? {};
+    if (name === "text" && attrs.variant === "heading") node.name = "h2";
+    else
+      node.name =
+        (
+          {
+            text: "p",
+            list: "ul",
+            item: "li",
+            link: "a",
+            codeblock: "pre",
+            heading: "h2",
+          } as Record<string, string>
+        )[name] ??
+        (/^(p|span|div|pre|code|strong|b|i|em|a|br|ul|ol|li|h[1-6]|table|tr|td|th|blockquote|sup|sub)$/.test(
+          name,
+        )
+          ? name
+          : "div");
+    const href = attrs.href ?? attrs.url;
+    node.attribs = {};
+    if (node.name === "a" && /^https?:\/\//i.test(href)) el.attr("href", href);
+    if (name === "math" || name === "equation") {
+      node.name = "span";
+      el.text("\\(" + (attrs.latex ?? attrs.value ?? el.text()) + "\\)");
+    }
+  });
+  return (
+    '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../../../resource/katex/katex.min.css"><main>' +
+    $.root().html() +
+    '</main><script src="../../../resource/katex/katex.min.js"></script><script src="../../../resource/katex/contrib/auto-render.min.js"></script><script>renderMathInElement(document.body)</script>'
+  );
+}
+const array = (v: any): RecordData[] => (Array.isArray(v) ? v : []);
+const linked = (data: RecordData, name: string) => array(data.linked?.[name]);
+const nameOf = (v: RecordData) => String(v.name || v.slug || v.id);
+const safe = (v: string) =>
+  v
+    .replace(/[^a-z0-9._-]/gi, "_")
+    .slice(-75)
+    .replace(/[.]+$/, "") || "file";
+function children(
+  parent: RecordData,
+  kind: string,
+  all: RecordData[],
+  foreign: string,
+) {
+  const ids = parent[kind + "Ids"] ?? parent[kind + "s"];
+  if (!Array.isArray(ids))
+    return all.filter((x) => !x[foreign] || x[foreign] === parent.id);
+  return ids
+    .map((id) => (typeof id === "object" ? id : all.find((x) => x.id === id)))
+    .filter(Boolean) as RecordData[];
+}
+function entry(v: RecordData, index: number) {
+  return {
+    id: String(v.id),
+    index,
+    slug: String(v.slug ?? v.id),
+    name: nameOf(v),
+    folder:
+      String(index).padStart(2, "0") +
+      "-" +
+      safe(nameOf(v)).slice(0, 28).replace(/[.]+$/, ""),
+  };
+}
+export class Coursera {
+  constructor(
+    private cookie: string,
+    readonly control: Control,
+    private request = fetch,
+  ) {}
+  clear() {
+    this.cookie = "";
+  }
+  private api(
+    path: string,
+    params: Record<string, string> = {},
+  ): Promise<RecordData> {
+    return this.control.retry(async (signal) => {
+      const response = await this.request(
+        origin + "/api/" + path + "?" + new URLSearchParams(params),
+        {
+          redirect: "error",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+          headers: {
+            Cookie: "CAUTH=" + this.cookie,
+            Accept: "application/json",
+          },
+        },
+      );
+      if (!response.ok) {
+        await response.body?.cancel();
+        if (response.status >= 500 || [408, 429].includes(response.status))
+          throw Error();
+        throw new DownloadError(
+          [401, 403].includes(response.status)
+            ? "Session expired or access denied. Check enrollment and CAUTH."
+            : "Course API returned " + response.status + ".",
+        );
+      }
+      return response.json();
+    });
+  }
+  private async optional(path: string, params: Record<string, string>) {
+    try {
+      return await this.api(path, params);
+    } catch (e) {
+      await this.control.ready();
+      if (e instanceof DownloadError && e.message.includes("404")) return {};
+      throw e;
+    }
+  }
+  private async assets(key: string) {
+    const data = await this.optional("onDemandLectureAssets.v1/" + key + "/", {
+      includes: "openCourseAssets",
+    });
+    const assets = linked(data, "openCourseAssets.v1");
+    const ids = assets.map((a) => a.definition?.assetId).filter(Boolean);
+    const resolved = ids.length
+      ? await this.optional("assets.v1", {
+          ids: ids.join(","),
+          fields:
+            "audioSourceUrls, videoSourceUrls, videoThumbnailUrls, fileExtension, tags",
+        })
+      : {};
+    return assets.map((a) => {
+      const d = a.definition ?? {};
+      const asset = array(resolved.elements).find((x) => x.id === d.assetId);
+      const name = String(d.name ?? a.name ?? asset?.name ?? "Attachment");
+      const ext = asset?.fileExtension ?? d.extension;
+      return {
+        id: a.id,
+        name:
+          ext && !name.toLowerCase().endsWith("." + ext)
+            ? name + "." + ext
+            : name,
+        url:
+          asset?.url ??
+          asset?.downloadUrl ??
+          asset?.fileUrl ??
+          asset?.sourceUrl ??
+          d.downloadUrl ??
+          d.url,
+      };
+    });
+  }
+  async crawl(options: Options, report: (name: string) => void) {
+    const { slug, resolution, subtitleLangs } = options;
+    const data = await this.api("onDemandCourseMaterials.v2/", {
+      q: "slug",
+      slug,
+      includes: "modules,lessons,items",
+      fields:
+        "moduleIds,courseId,name,slug,onDemandCourseMaterialModules.v1(name,slug,lessonIds),onDemandCourseMaterialLessons.v1(name,slug,itemIds),onDemandCourseMaterialItems.v2(name,slug,contentSummary,isLocked,lockStatus)",
+    });
+    const course = data.elements?.[0];
+    if (!course)
+      throw new DownloadError(
+        "Course not found. Check the course URL and enrollment.",
+      );
+    const id = String(course.courseId ?? course.id);
+    const meta = course.name
+      ? course
+      : (await this.api("courses.v1/" + encode(id), { fields: "name,slug" }))
+          .elements?.[0];
+    const refs = await this.optional("onDemandReferences.v1/", {
+      courseId: id,
+      q: "courseListed",
+      fields: "name,shortId,slug,content",
+      includes: "assets",
+    });
+    const url = origin + "/learn/" + slug;
+    const stats = {
+      modules: 0,
+      lessons: 0,
+      lectures: 0,
+      supplements: 0,
+      totalFiles: 0,
+      totalBytes: 0,
+      videos: 0,
+      subtitles: 0,
+      readings: 0,
+      attachments: 0,
+      unavailableAttachments: 0,
+    };
+    const manifest: CourseManifest = {
+      course: {
+        id,
+        slug,
+        name: String(meta?.name ?? slug),
+        url,
+        downloadedAt: "",
+        references: array(refs.elements),
+      },
+      stats,
+      modules: [],
+      sharedFiles: {},
+      notDownloadedItems: [],
+    };
+    const files: Task[] = [];
+    const modules = children(
+      course,
+      "module",
+      linked(data, "onDemandCourseMaterialModules.v1"),
+      "courseId",
+    );
+    if (!modules.length)
+      throw new DownloadError("No curriculum found. Check course access.");
+    for (const m of modules) {
+      const mod: CourseManifest["modules"][number] = {
+        ...entry(m, ++stats.modules),
+        lessons: [],
+      };
+      manifest.modules.push(mod);
+      for (const l of children(
+        m,
+        "lesson",
+        linked(data, "onDemandCourseMaterialLessons.v1"),
+        "moduleId",
+      )) {
+        const lesson: (typeof mod.lessons)[number] = {
+          ...entry(l, mod.lessons.length + 1),
+          items: [],
+        };
+        mod.lessons.push(lesson);
+        stats.lessons++;
+        let index = 0;
+        for (const i of children(
+          l,
+          "item",
+          linked(data, "onDemandCourseMaterialItems.v2"),
+          "lessonId",
+        )) {
+          await this.control.ready();
+          const info = entry(i, ++index);
+          const summary = i.contentSummary ?? {};
+          const kind = String(
+            summary.typeName ?? i.typeName ?? i.type ?? "unknown",
+          );
+          const video = kind.toLowerCase() === "lecture",
+            reading = kind.toLowerCase() === "supplement";
+          const link =
+            url +
+            "/" +
+            (video ? "lecture" : "supplement") +
+            "/" +
+            encode(info.id) +
+            "/" +
+            encode(info.slug);
+          const skip = (reason: string) =>
+            manifest.notDownloadedItems.push({
+              name: info.name,
+              courseraType: kind,
+              reason,
+              module: mod.name,
+              lesson: lesson.name,
+              url: video || reading ? link : url,
+            });
+          if (
+            [m, l, i, summary, summary.definition].some(
+              (x) =>
+                x &&
+                (x.isLocked === true ||
+                  x.isLocked === "LOCKED_FULLY" ||
+                  x.lockStatus === "LOCKED_FULLY" ||
+                  x.lockStatus?.typeName === "LOCKED_FULLY" ||
+                  x.lockingStatus === "LOCKED_FULLY" ||
+                  x.lockState === "LOCKED_FULLY" ||
+                  x.lockingReason === "LOCKED_FULLY"),
+            )
+          ) {
+            skip("LOCKED_FULLY");
+            continue;
+          }
+          if (!video && !reading) {
+            skip("Unsupported activity");
+            continue;
+          }
+          report(info.name);
+          const key = encode(id) + "~" + encode(info.id);
+          const folder =
+            [mod.folder, lesson.folder, info.folder].join("/") + "/";
+          const item: (typeof lesson.items)[number] = {
+            ...info,
+            url: link,
+            type: video ? "video" : "reading",
+            courseraType: video ? "Lecture" : "Supplement",
+            files: {
+              video: null,
+              readingHtml: null,
+              attachments: [],
+              subtitles: [],
+            },
+            unavailableAttachments: [],
+          };
+          const unavailable = (name: string) => {
+            item.unavailableAttachments!.push({
+              name,
+              reason: "File unavailable",
+            });
+            stats.unavailableAttachments++;
+          };
+          if (video) {
+            const details = async () =>
+              linked(
+                await this.optional("onDemandLectureVideos.v1/" + key, {
+                  includes: "video",
+                  fields:
+                    "onDemandVideos.v1(sources,subtitles,subtitlesVtt,subtitlesTxt)",
+                }),
+                "onDemandVideos.v1",
+              )[0] ?? {};
+            const v = await details();
+            const choices = (v: RecordData) =>
+              array(v.sources)
+                .map((s) => ({
+                  height: parseInt(s.resolution ?? s.height),
+                  url: s.sources?.["video/mp4"] ?? s["video/mp4"] ?? s.mp4,
+                }))
+                .filter((s) => s.url)
+                .sort((a, b) => b.height - a.height);
+            const variants = choices(v);
+            const selected =
+              variants.find((s) => s.height <= resolution) ?? variants.at(-1);
+            if (!selected) {
+              skip("No accessible MP4");
+              continue;
+            }
+            item.files.video = folder + "lecture.mp4";
+            files.push({
+              path: item.files.video,
+              remote: {
+                url: selected.url,
+                refresh: async () =>
+                  choices(await details()).find(
+                    (s) => s.height === selected.height,
+                  )?.url,
+              },
+            });
+            stats.lectures++;
+            stats.videos++;
+            for (const language of subtitleLangs) {
+              const field = v.subtitles?.[language]
+                ? "subtitles"
+                : "subtitlesVtt";
+              const source = v[field]?.[language];
+              if (!source) continue;
+              const path =
+                folder + language + (field === "subtitles" ? ".srt" : ".vtt");
+              item.files.subtitles.push({ path, language });
+              stats.subtitles++;
+              files.push({
+                path,
+                remote: {
+                  url: source,
+                  refresh: async () => (await details())[field]?.[language],
+                },
+              });
+            }
+            const assets = await this.assets(key);
+            for (const [n, a] of assets.entries()) {
+              if (!a.url) {
+                unavailable(a.name);
+                continue;
+              }
+              const path = folder + "asset-" + n + "-" + safe(a.name);
+              item.files.attachments.push({ name: a.name, path });
+              stats.attachments++;
+              files.push({
+                path,
+                remote: {
+                  url: a.url,
+                  refresh: async () =>
+                    (await this.assets(key)).find((b) => a.id === b.id)?.url,
+                },
+                unavailable: () => {
+                  item.files.attachments = item.files.attachments.filter(
+                    (x) => x.path !== path,
+                  );
+                  stats.attachments--;
+                  unavailable(a.name);
+                },
+              });
+            }
+          } else {
+            const supplement = await this.optional(
+              "onDemandSupplements.v1/" + key,
+              {
+                includes: "asset",
+                fields:
+                  "openCourseAssets.v1(typeName),openCourseAssets.v1(definition)",
+              },
+            );
+            const d =
+              linked(supplement, "openCourseAssets.v1")[0]?.definition ??
+              supplement.elements?.[0];
+            const xml =
+              d?.value?.xml ??
+              d?.content?.definition?.value ??
+              d?.definition?.value ??
+              d?.value ??
+              d?.content ??
+              d?.xml;
+            if (typeof xml !== "string") {
+              skip("Reading unavailable");
+              continue;
+            }
+            item.files.readingHtml = folder + "reading.html";
+            files.push({ path: item.files.readingHtml, data: renderCml(xml) });
+            stats.supplements++;
+            stats.readings++;
+          }
+          lesson.items.push(item);
+        }
+      }
+    }
+    return { manifest, files };
+  }
+}

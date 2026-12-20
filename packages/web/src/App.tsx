@@ -1,3 +1,5 @@
+import { Downloads } from "./Downloads.js";
+import { Download } from "lucide-react";
 import React, { useEffect, useState, useRef } from "react";
 import {
   BookOpen,
@@ -172,10 +174,16 @@ function Home({ settings }: { settings: () => void }) {
           <small className="label">MY LEARNING</small>
           <h1>Library</h1>
         </div>
-        <button className="primary" onClick={settings}>
-          <FolderPlus />
-          Add folder
-        </button>
+        <nav>
+          <a className="primary" href="/downloads">
+            <Download />
+            Download course
+          </a>
+          <button onClick={settings}>
+            <FolderPlus />
+            Add folder
+          </button>
+        </nav>
       </div>
       {error ? (
         "Could not load courses"
@@ -476,7 +484,9 @@ export function App() {
           <Settings />
         </button>
       </header>
-      {route === "course" && slug ? (
+      {route === "downloads" ? (
+        <Downloads settings={() => open("settings")} />
+      ) : route === "course" && slug ? (
         <Course
           path={"/course/" + source + "/" + slug}
           id={source + "/" + slug}

@@ -19,6 +19,7 @@ type Params = { sourceId: string; slug: string };
 export async function buildApp(
   providers: StorageProvider[],
   db = openDatabase(":memory:"),
+  request = fetch,
 ) {
   const app = Fastify();
   app.addHook("onClose", async () => {
@@ -35,7 +36,7 @@ export async function buildApp(
       return reply.code(403).send();
   });
   mathAssets(app);
-  const library = await registerLibrary(app, providers, db);
+  const library = await registerLibrary(app, providers, db, request);
   const base = "/api/courses/:sourceId/:slug";
   app.get<{
     Params: Params & { itemId: string };

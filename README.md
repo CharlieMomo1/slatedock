@@ -55,3 +55,33 @@ and leaves the archived files intact.
   removes one note.
 
 Run `pnpm typecheck`, `pnpm test`, and `pnpm --filter @slatedock/web exec vite build` from the root.
+
+## Downloading an enrolled course
+
+Start with `pnpm dev` and open **Download course** in the library. Register
+an existing library folder under **Manage folders** if needed. For a source
+configured with multiple SLATEDOCK_DIR paths, the first path is the download
+destination. Choose a parent library, since the downloader creates a new
+subfolder named after the course slug and refuses existing destinations.
+
+Use your own Coursera session for courses you are authorized to archive.
+Paste CAUTH locally or select a Netscape cookies.txt export. Keep the export
+private and remove it when you no longer need it. The service sends CAUTH
+only to the Coursera API. It keeps the session in memory during the job,
+including pauses, and clears it on completion, cancellation or failure.
+Locked items, quizzes and unsupported activities appear in the skip summary.
+
+Choose 540p or 720p and enter subtitle language codes separated by commas.
+Defaults are English, two concurrent files, and four segments per large
+range-capable file. You can revisit /downloads while the server is running.
+Pause preserves completed files and range offsets. Non-range transfers
+restart the interrupted file. Stopping the server ends the session.
+Cancellation removes the temporary job directory. A successful job saves
+course.json and refreshes the library and search index automatically.
+
+The server accepts one active course at a time. POST /api/downloads accepts
+courseUrl, destinationSourceId, either cauth or cookiesTxt, and optional
+resolution, subtitleLangs, concurrency and segments. GET /api/downloads
+returns the latest job. GET /api/downloads/:jobId/events streams progress
+over SSE. POST to /api/downloads/:jobId/pause, /resume or /cancel with
+the corresponding job ID to control the transfer.

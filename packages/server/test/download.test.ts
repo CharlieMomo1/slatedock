@@ -1,0 +1,315 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm, readFile, readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildApp } from "../src/app.js";
+import { LocalProvider } from "../src/local.js";
+import { openDatabase } from "../src/db.js";
+import { auth, slugFrom } from "../src/download/coursera.js";
+import { Control, transfer } from "../src/download/transfer.js";
+import { manifestSchema } from "@slatedock/shared";
+
+const site = "https://www.coursera.org/learn/test";
+const cdn = "https://d3c33hcgiwev3.cloudfront.net/";
+const secret = "private-test-session";
+test("strict Coursera URL and Netscape domain selection", () => {
+  assert.equal(slugFrom(site + "/lecture/x"), "test");
+  assert.throws(() => slugFrom("https://www.coursera.org.fake/learn/abc"));
+  assert.throws(() => auth({ cauth: "x; cookie=y" }));
+  assert.equal(
+    auth({
+      cookiesTxt:
+        "evil.org\tTRUE\t/\tTRUE\t0\tCAUTH\tno\n#HttpOnly_.coursera.org\tTRUE\t/\tTRUE\t0\tCAUTH\tok",
+    }),
+    "ok",
+  );
+});
+test("segmented ranges, 403 refresh, partial retry and atomic size verification", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "segments-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "lecture.mp4");
+  const bytes = Buffer.alloc(5 * 1024 * 1024);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+  let refreshed = 0,
+    progress = 0;
+  const ranges: string[] = [];
+  const request: typeof fetch = async (url, init) => {
+    assert.equal(new Headers(init?.headers).has("cookie"), false);
+    if (init?.method === "HEAD")
+      return new Response(null, {
+        headers: {
+          "content-length": String(bytes.length),
+          "accept-ranges": "bytes",
+        },
+      });
+    if (String(url).endsWith("old")) return new Response(null, { status: 403 });
+    const range = new Headers(init?.headers).get("range")!;
+    ranges.push(range);
+    const [, start, end] = /bytes=(\d+)-(\d+)/.exec(range)!;
+    const chunk = bytes.subarray(+start, +start === 0 ? 100 : +end + 1);
+    return new Response(chunk, {
+      status: 206,
+      headers: {
+        "content-range": "bytes " + start + "-" + end + "/" + bytes.length,
+      },
+    });
+  };
+  const total = await transfer(
+    {
+      url: cdn + "old",
+      refresh: async () => {
+        refreshed++;
+        return cdn + "new";
+      },
+    },
+    file,
+    new Control(),
+    4,
+    (n) => (progress += n),
+    request,
+  );
+  assert.equal(total, bytes.length);
+  assert.equal(progress, total);
+  assert.equal(refreshed, 1);
+  assert.ok(ranges.some((r) => r.startsWith("bytes=100-")));
+  assert.equal(ranges.length, 5);
+  assert.deepEqual(await readFile(file), bytes);
+  assert.deepEqual(await readdir(root), ["lecture.mp4"]);
+});
+const payload = {
+  courseUrl: site,
+  cauth: secret,
+  destinationSourceId: "local",
+  resolution: "540p",
+};
+const json = (value: unknown) => Response.json(value);
+const items = ["lecture", "supplement", "quiz", "lecture", "gradedLti"].map(
+  (typeName, i) => ({
+    id: "item" + i,
+    name: "Item " + i,
+    contentSummary: { typeName },
+    lockStatus: i === 3 ? "LOCKED_FULLY" : "",
+  }),
+);
+function mock(requests: string[]): typeof fetch {
+  return async (url, init) => {
+    const target = new URL(String(url));
+    requests.push(target.pathname);
+    const cookie = new Headers(init?.headers).get("cookie");
+    if (target.origin !== "https://www.coursera.org") {
+      assert.equal(cookie, null);
+      const data =
+        target.pathname === "/english"
+          ? "1\n00:00:01,000 --> 00:00:02,000\nOffline"
+          : "sample";
+      return new Response(init?.method === "HEAD" ? null : data, {
+        headers: { "content-length": String(data.length) },
+      });
+    }
+    assert.equal(cookie, "CAUTH=" + secret);
+    assert.equal(init?.redirect, "error");
+    const path = target.pathname;
+    if (path.includes("CourseMaterials"))
+      return json({
+        elements: [{ id: "course", name: "Test", moduleIds: ["m"] }],
+        linked: {
+          "onDemandCourseMaterialModules.v1": [{ id: "m", lessonIds: ["l"] }],
+          "onDemandCourseMaterialLessons.v1": [
+            { id: "l", itemIds: items.map((i) => i.id) },
+          ],
+          "onDemandCourseMaterialItems.v2": items,
+        },
+      });
+    if (path.includes("References"))
+      return json({ elements: [{ name: "Reading" }] });
+    if (path.includes("LectureVideos"))
+      return json({
+        linked: {
+          "onDemandVideos.v1": [
+            {
+              sources: [540, 720].map((n) => ({
+                resolution: n + "p",
+                sources: { "video/mp4": cdn + n },
+              })),
+              subtitles: { en: cdn + "english", es: cdn + "spanish" },
+            },
+          ],
+        },
+      });
+    if (path.includes("LectureAssets"))
+      return json({
+        linked: {
+          "openCourseAssets.v1": [
+            { id: "a", definition: { assetId: "file", name: "Guide" } },
+            { id: "b", definition: {} },
+          ],
+        },
+      });
+    if (path.includes("assets.v1"))
+      return json({
+        elements: [{ id: "file", url: cdn + "guide", fileExtension: "pdf" }],
+      });
+    if (path.includes("Supplements"))
+      return json({
+        linked: {
+          "openCourseAssets.v1": [
+            { definition: { value: "<text>Algebra <math>x</math></text>" } },
+          ],
+        },
+      });
+    throw Error("Unexpected route");
+  };
+}
+test("job SSE, pause and resume, archive, rescan and secret isolation", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "coursera-"));
+  const calls: string[] = [];
+  const app = await buildApp(
+    [new LocalProvider("local", [root])],
+    openDatabase(":memory:"),
+    mock(calls),
+  );
+  t.after(async () => {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const started = await app.inject({
+    method: "POST",
+    url: "/api/downloads",
+    payload,
+  });
+  assert.equal(started.statusCode, 202);
+  const base = "/api/downloads/" + started.json().jobId;
+  const post = (action: string) =>
+    app.inject({ method: "POST", url: base + "/" + action });
+  assert.equal((await post("pause")).json().status, "paused");
+  assert.equal((await post("resume")).json().status, "crawling");
+  const events = await app.inject(base + "/events");
+  assert.match(events.body, /"status":"completed"/);
+  assert.ok(!events.body.includes(secret));
+  assert.ok(
+    calls.includes("/540") &&
+      !calls.includes("/720") &&
+      !calls.includes("/spanish"),
+  );
+  assert.ok(!calls.some((c) => /item[234]/.test(c)));
+  const course = join(root, "test");
+  const manifest = manifestSchema.parse(
+    JSON.parse(await readFile(join(course, "course.json"), "utf8")),
+  );
+  assert.equal(manifest.stats.videos, 1);
+  assert.equal(manifest.stats.attachments, 1);
+  assert.equal(manifest.stats.unavailableAttachments, 1);
+  assert.equal(manifest.notDownloadedItems.length, 3);
+  assert.equal(manifest.course.references.length, 1);
+  let bytes = 0,
+    files = 0;
+  for (const entry of await readdir(course, {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    if (!entry.isFile()) continue;
+    const data = await readFile(join(entry.parentPath, entry.name));
+    assert.ok(!data.includes(secret));
+    if (entry.name === "course.json") continue;
+    assert.ok(!entry.name.endsWith(".part"));
+    bytes += data.length;
+    files++;
+  }
+  assert.equal(manifest.stats.totalBytes, bytes);
+  assert.equal(manifest.stats.totalFiles, files);
+  assert.equal(
+    (await app.inject("/api/search?q=Offline")).json()[0].seconds,
+    1,
+  );
+  assert.equal((await app.inject("/api/search?q=Algebra")).json().length, 1);
+});
+test("cancel paused job clears the session and leaves no archive", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "cancel-"));
+  const app = await buildApp(
+    [new LocalProvider("local", [root])],
+    openDatabase(":memory:"),
+    mock([]),
+  );
+  t.after(async () => {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const started = await app.inject({
+    method: "POST",
+    url: "/api/downloads",
+    payload,
+  });
+  const base = "/api/downloads/" + started.json().jobId;
+  await app.inject({ method: "POST", url: base + "/pause" });
+  const canceled = await app.inject({ method: "POST", url: base + "/cancel" });
+  assert.equal(canceled.json().status, "canceled");
+  assert.deepEqual(await readdir(root), []);
+});
+
+test("paused range resumes at first unwritten byte after a transient server error", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "resume-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const control = new Control();
+  const size = 5 * 1024 * 1024;
+  const seen: string[] = [];
+  let attempts = 0;
+  const request: typeof fetch = async (_, init) => {
+    if (init?.method === "HEAD")
+      return new Response(null, {
+        headers: { "content-length": String(size), "accept-ranges": "bytes" },
+      });
+    if (++attempts === 1) return new Response(null, { status: 503 });
+    const range = new Headers(init?.headers).get("range")!;
+    seen.push(range);
+    const start = Number(range.slice(6).split("-")[0]);
+    return new Response(Buffer.alloc(start ? size - start : 200, 55), {
+      status: 206,
+      headers: {
+        "content-range": "bytes " + start + "-" + (size - 1) + "/" + size,
+      },
+    });
+  };
+  const file = join(root, "file");
+  await transfer(
+    { url: cdn + "clip", refresh: async () => "" },
+    file,
+    control,
+    1,
+    (n) => {
+      if (n === 200) {
+        control.pause();
+        setTimeout(() => control.resume(), 25);
+      }
+    },
+    request,
+  );
+  assert.deepEqual(seen, ["bytes=0-" + (size - 1), "bytes=200-" + (size - 1)]);
+  assert.equal((await readFile(file)).length, size);
+});
+
+test("refuses malformed range responses before publishing a file", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "refuse-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const request: typeof fetch = async (_, init) =>
+    init?.method === "HEAD"
+      ? new Response(null, {
+          headers: { "content-length": "6000000", "accept-ranges": "bytes" },
+        })
+      : new Response("wrong", {
+          status: 206,
+          headers: { "content-range": "bytes 0-4/5" },
+        });
+  await assert.rejects(
+    transfer(
+      { url: cdn + "clip", refresh: async () => "" },
+      join(root, "test"),
+      new Control(),
+      2,
+      () => {},
+      request,
+    ),
+    /Invalid media response/,
+  );
+  assert.deepEqual(await readdir(root), ["test.part"]);
+});
