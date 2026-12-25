@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import Fastify from "fastify";
 import { parseSrt, srtToVtt, type StorageProvider } from "@slatedock/shared";
 import { registerLibrary, key } from "./library.js";
+import { registerFolderPicker } from "./folderPicker.js";
 import { openDatabase } from "./db.js";
 import { reading, mathAssets } from "./reading.js";
 import type { vault } from "./cloud/settings.js";
@@ -22,6 +23,7 @@ export async function buildApp(
   db = openDatabase(":memory:"),
   request = fetch,
   store?: typeof vault,
+  chooseFolder?: () => Promise<string | null>,
 ) {
   const app = Fastify();
   app.addHook("onClose", async () => {
@@ -38,6 +40,7 @@ export async function buildApp(
     )
       return reply.code(403).send();
   });
+  registerFolderPicker(app, chooseFolder);
   mathAssets(app);
   const library = await registerLibrary(app, providers, db, request, store);
   const base = "/api/courses/:sourceId/:slug";

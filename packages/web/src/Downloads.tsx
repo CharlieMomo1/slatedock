@@ -1,4 +1,5 @@
 import { labels } from "./Cloud.js";
+import { FolderPath } from "./FolderPath.js";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -104,16 +105,15 @@ function Tracker({ id, reset }: { id: string; reset: () => void }) {
   );
 }
 export function Downloads({ settings }: { settings: () => void }) {
-  const sources =
-    useData<
-      Array<{
-        id: string;
-        root?: string;
-        type: string;
-        writable?: boolean;
-        name?: string;
-      }>
-    >("/api/sources");
+  const sources = useData<
+    Array<{
+      id: string;
+      root?: string;
+      type: string;
+      writable?: boolean;
+      name?: string;
+    }>
+  >("/api/sources");
   const jobs = useData<DownloadStatus[]>("/api/downloads");
   const [job, start] = useState<string>();
   const [error, show] = useState("");
@@ -121,9 +121,12 @@ export function Downloads({ settings }: { settings: () => void }) {
   const [file, select] = useState<File>();
   const password = useRef<HTMLInputElement>(null);
   const guide = useRef<HTMLDialogElement>(null);
-  const folders = sources.data?.filter((s) =>
-    s.type === "local" ? s.root : s.writable,
-  );
+  const local = sources.data?.filter((s) => s.type === "local" && s.root) ?? [];
+  const clouds =
+    sources.data?.filter((s) => s.type !== "local" && s.writable) ?? [];
+  const [cloudId, setCloudId] = useState("");
+  const [folder, setFolder] = useState<string>();
+  const root = folder ?? local[0]?.root ?? "";
   function choose(f?: File) {
     if (!f) return;
     if (f.size > 700000) {
@@ -141,11 +144,29 @@ export function Downloads({ settings }: { settings: () => void }) {
     show("");
     try {
       const values = Object.fromEntries(form);
+      let destinationSourceId =
+        cloudId || local.find((s) => s.root === root)?.id;
+      if (!destinationSourceId) {
+        try {
+          const { id } = await api<{ id: string }>("/api/sources", "POST", {
+            root,
+          });
+          sources.set((previous) => [
+            ...(previous ?? []),
+            { id, root, type: "local" },
+          ]);
+          destinationSourceId = id;
+        } catch {
+          show("Could not add this folder. Check the path and permissions.");
+          return;
+        }
+      }
       const cauth = password.current?.value;
       if (password.current) password.current.value = "";
       select(undefined);
       const result = await api<{ jobId: string }>("/api/downloads", "POST", {
         ...values,
+        destinationSourceId,
         segments: Number(values.segments),
         concurrency: Number(values.concurrency),
         subtitleLangs: String(values.languages).split(/[, ]+/).filter(Boolean),
@@ -229,18 +250,37 @@ export function Downloads({ settings }: { settings: () => void }) {
               <ShieldCheck />
               Session used in memory for this job only. Never share your cookie.
             </p>
-            <label>
-              Download destination
-              <select name="destinationSourceId" required>
-                {folders?.map((s) => (
-                  <option value={s.id} key={s.id}>
-                    {s.type === "local"
-                      ? s.root
-                      : labels[s.type] + " · " + (s.name ?? s.id)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {clouds.length > 0 && (
+              <label>
+                Download destination
+                <select
+                  value={cloudId}
+                  onChange={(e) => setCloudId(e.target.value)}
+                >
+                  <option value="">Local folder</option>
+                  {clouds.map((s) => (
+                    <option value={s.id} key={s.id}>
+                      {labels[s.type] + " · " + (s.name ?? s.id)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {!cloudId && (
+              <>
+                <strong>Local download folder</strong>
+                <FolderPath
+                  value={root}
+                  onChange={setFolder}
+                  folders={local.map((s) => s.root!)}
+                />
+                {root && !local.some((s) => s.root === root) && (
+                  <p>
+                    Starting the download will add this folder to your library.
+                  </p>
+                )}
+              </>
+            )}
             <button type="button" onClick={settings}>
               <FolderOpen />
               Manage storage
@@ -290,7 +330,10 @@ export function Downloads({ settings }: { settings: () => void }) {
               </div>
             </details>
             {error && <p role="alert">{error}</p>}
-            <button className="primary" disabled={pending || !folders?.length}>
+            <button
+              className="primary"
+              disabled={pending || (!cloudId && !root.trim())}
+            >
               <Download />
               {pending ? "Starting…" : "Start download"}
             </button>

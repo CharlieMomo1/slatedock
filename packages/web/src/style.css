@@ -598,6 +598,20 @@ video {
   border-radius: 16px;
   margin-top: 22px;
 }
+.folderPath {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 14px;
+}
+.folderPath input {
+  min-width: 0;
+  margin: 0;
+}
+.folderPath button {
+  border: 1px solid light-dark(#bfcddd, #50627d);
+  flex-shrink: 0;
+}
 .downloads label {
   display: block;
   font-weight: 600;

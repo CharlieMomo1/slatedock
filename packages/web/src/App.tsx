@@ -1,5 +1,6 @@
 import { CloudForm, labels } from "./Cloud.js";
 import { Downloads } from "./Downloads.js";
+import { FolderPath } from "./FolderPath.js";
 import { Download } from "lucide-react";
 import React, { useEffect, useState, useRef } from "react";
 import {
@@ -155,12 +156,7 @@ function Sources() {
           update("/api/sources", "POST", { root });
         }}
       >
-        <input
-          required
-          placeholder="Absolute folder path"
-          value={root}
-          onChange={(e) => set(e.target.value)}
-        />
+        <FolderPath value={root} onChange={set} />
         <div className="row">
           <button className="primary">
             <FolderPlus />
