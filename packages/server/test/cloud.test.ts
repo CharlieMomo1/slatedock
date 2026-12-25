@@ -290,9 +290,89 @@ test("Google sign-in uses the built-in desktop client without configuration", as
   );
 });
 
+test("OAuth failures report provider details as plain text and safe server warnings", async (t) => {
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (message: string) => warnings.push(message));
+  let calls = 0;
+  const app = await buildApp(
+    [],
+    openDatabase(":memory:"),
+    async (_url, init) => {
+      calls++;
+      if (calls === 2)
+        return new Response("<html>internal-only</html>", { status: 502 });
+      const body = new URLSearchParams(String(init?.body));
+      return Response.json(
+        {
+          error: "invalid_client",
+          error_description:
+            "Client authentication failed.\r\n" +
+            [
+              body.get("client_secret"),
+              body.get("code"),
+              body.get("code_verifier"),
+              "token-private",
+            ].join(" "),
+          access_token: "token-private",
+          extra: "internal-only",
+        },
+        { status: 401 },
+      );
+    },
+  );
+  t.after(() => app.close());
+  async function fail(type: string, query: Record<string, string>) {
+    const auth = await app.inject({
+      method: "POST",
+      url: "/api/cloud/oauth",
+      payload: { type, clientId: "custom", clientSecret: "client-private" },
+    });
+    const { ticket, url } = auth.json();
+    const state = new URL(url).searchParams.get("state")!;
+    const callback =
+      "/api/cloud/callback?" + new URLSearchParams({ state, ...query });
+    const res = await app.inject(callback);
+    assert.equal(res.statusCode, 400);
+    assert.match(String(res.headers["content-type"]), /^text\/plain/);
+    assert.equal(res.body, warnings.at(-1));
+    assert.doesNotMatch(res.body, /private|internal-only|[\r\n]/);
+    const status = await app.inject({
+      method: "POST",
+      url: "/api/cloud/status",
+      payload: { ticket },
+    });
+    assert.equal(status.json().status, "failed");
+    assert.equal(
+      (await app.inject(callback)).body,
+      "Invalid or expired authorization.",
+    );
+    return res.body;
+  }
+  assert.match(
+    await fail("onedrive", {
+      error: "access_denied",
+      error_description: "AADSTS65004: User declined consent.",
+    }),
+    /Microsoft.*access_denied: AADSTS65004: User declined consent/,
+  );
+  assert.equal(calls, 0);
+  assert.match(
+    await fail("gdrive", { code: "code-private" }),
+    /Google.*invalid_client: Client authentication failed\. (\[redacted\] ?){4}$/,
+  );
+  assert.match(
+    await fail("onedrive", { code: "code-private" }),
+    /Microsoft.*HTTP 502/,
+  );
+  assert.equal(warnings.length, 3);
+});
+
 test("configured desktop clients use PKCE, scoped access and the OneDrive app folder", async (t) => {
+  const proxy = "https://proxy.example/oauth/exchange";
   for (const [key, id] of Object.entries({
     SLATEDOCK_GOOGLE_CLIENT_ID: "google-client",
+    SLATEDOCK_GOOGLE_CLIENT_SECRET: "desktop-private",
+    SLATEDOCK_GOOGLE_TOKEN_PROXY_URL: proxy,
     SLATEDOCK_ONEDRIVE_CLIENT_ID: "ms-client",
   })) {
     const previous = process.env[key];
@@ -303,6 +383,7 @@ test("configured desktop clients use PKCE, scoped access and the OneDrive app fo
     });
   }
   const store = fakeStore();
+  const grants: string[] = [];
   let challenge = "";
   let appRoot = false,
     listed = false;
@@ -311,8 +392,22 @@ test("configured desktop clients use PKCE, scoped access and the OneDrive app fo
     openDatabase(":memory:"),
     async (url, init) => {
       const path = new URL(String(url)).pathname;
-      if (path.endsWith("/token")) {
+      if (path.endsWith("/token") || String(url) === proxy) {
         const params = new URLSearchParams(String(init?.body));
+        if (params.get("client_id") === "google-client") {
+          assert.equal(String(url), proxy);
+          assert.equal(init?.redirect, "error");
+          assert.equal(params.get("client_secret"), "desktop-private");
+          grants.push(params.get("grant_type")!);
+        } else {
+          assert.equal(params.has("client_secret"), false);
+          assert.equal(
+            new URL(String(url)).hostname,
+            params.get("client_id")?.startsWith("ms-")
+              ? "login.microsoftonline.com"
+              : "oauth2.googleapis.com",
+          );
+        }
         if (params.has("code"))
           assert.equal(
             createHash("sha256")
@@ -346,6 +441,7 @@ test("configured desktop clients use PKCE, scoped access and the OneDrive app fo
       app.inject({ method: "POST", url, payload });
     const { ticket, url } = (await post("/api/cloud/oauth", { type })).json();
     const params = new URL(url).searchParams;
+    assert.ok(!url.includes("desktop-private"));
     assert.equal(
       params.get("client_id"),
       type === "gdrive" ? "google-client" : "ms-client",
@@ -369,6 +465,9 @@ test("configured desktop clients use PKCE, scoped access and the OneDrive app fo
     );
     const added = await post("/api/sources", { ticket, type, name: type });
     assert.equal(added.statusCode, 200);
+    assert.ok(
+      !(await store.load(added.json().id))!.includes("desktop-private"),
+    );
     assert.equal(
       JSON.parse((await store.load(added.json().id))!).writable,
       true,
@@ -377,11 +476,23 @@ test("configured desktop clients use PKCE, scoped access and the OneDrive app fo
       (await post("/api/cloud/oauth", { type, writable: false })).statusCode,
       400,
     );
+    const override = type === "gdrive" ? "google-override" : "ms-override";
     const custom = (
-      await post("/api/cloud/oauth", { type, clientId: "override" })
+      await post("/api/cloud/oauth", { type, clientId: override })
     ).json();
-    assert.equal(new URL(custom.url).searchParams.get("client_id"), "override");
+    assert.equal(new URL(custom.url).searchParams.get("client_id"), override);
+    challenge = new URL(custom.url).searchParams.get("code_challenge")!;
+    assert.equal(
+      (
+        await app.inject(
+          "/api/cloud/callback?code=test&state=" +
+            new URL(custom.url).searchParams.get("state"),
+        )
+      ).statusCode,
+      200,
+    );
   }
+  assert.deepEqual(grants, ["authorization_code", "refresh_token"]);
   assert.ok(appRoot && listed);
 });
 test("WebDAV settings, persistent metadata, search, rescan and validated media ranges", async (t) => {

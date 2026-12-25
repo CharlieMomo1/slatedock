@@ -153,7 +153,15 @@ before launch to override it. A custom ID in **Advanced options** takes
 precedence over both. For OneDrive, set `SLATEDOCK_ONEDRIVE_CLIENT_ID` to
 supply a default client.
 If your Google desktop registration requires a secret, also set
-`SLATEDOCK_GOOGLE_CLIENT_SECRET`. Slatedock uses PKCE with a loopback
+`SLATEDOCK_GOOGLE_CLIENT_SECRET`. To route the default Google client's
+code exchange and token refresh through a trusted proxy, set
+`SLATEDOCK_GOOGLE_TOKEN_PROXY_URL` to its full HTTPS token endpoint
+(HTTP is allowed on loopback). The proxy receives the OAuth form fields,
+including any configured secret. Leave the secret unset if the proxy
+supplies it. Reconnect existing Google libraries to opt into this flow.
+Custom clients and Microsoft use their provider's token endpoint.
+
+Slatedock uses PKCE with a loopback
 callback. Configure your OAuth app for the redirect URI shown in **Advanced
 options** (`http://127.0.0.1:4173/api/cloud/callback` at the default port).
 Without a default client, this section opens for you to enter your own ID

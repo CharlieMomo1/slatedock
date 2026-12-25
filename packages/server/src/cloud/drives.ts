@@ -23,6 +23,57 @@ const folderMime = "application/vnd.google-apps.folder";
 const enc = encodeURIComponent;
 const json = { "Content-Type": "application/json" };
 const folder = (e: Entry) => !!e.folder || e.mimeType === folderMime;
+export function googleClientId() {
+  return (
+    process.env.SLATEDOCK_GOOGLE_CLIENT_ID?.trim() ||
+    "567273766156-10m525h64rlnq2rr91hl4v96mjlgroe8.apps.googleusercontent.com"
+  );
+}
+
+// Only these deliberately limited messages may reach the callback page or logs.
+export class OAuthError extends Error {}
+export function providerError(
+  data: { error?: unknown; error_description?: unknown },
+  sensitive: unknown[],
+) {
+  const fields = [data.error, data.error_description].filter(
+    (v): v is string => typeof v === "string" && !!v.trim(),
+  );
+  if (!fields.length) return;
+  let message = fields.join(": ");
+  for (const value of sensitive) {
+    if (typeof value === "string" && value) {
+      message = message
+        .replaceAll(value, "[redacted]")
+        .replaceAll(encodeURIComponent(value), "[redacted]");
+    }
+  }
+  return new OAuthError(
+    message
+      .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, " ")
+      .trim()
+      .slice(0, 1024),
+  );
+}
+
+function googleTokenProxy(value: string) {
+  const url = URL.parse(value);
+  if (
+    !url ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    !(
+      url.protocol === "https:" ||
+      (url.protocol === "http:" &&
+        ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+    )
+  )
+    throw new OAuthError(
+      "Invalid SLATEDOCK_GOOGLE_TOKEN_PROXY_URL. Use HTTPS or loopback HTTP.",
+    );
+  return url.href;
+}
 export function oauth(config: Config) {
   const google = config.type === "gdrive";
   const ms = "https://login.microsoftonline.com/common/oauth2/v2.0/";
@@ -44,11 +95,41 @@ export async function exchange(
   request = fetch,
 ) {
   const body = new URLSearchParams({ client_id: c.clientId!, ...values });
-  if (c.clientSecret) body.set("client_secret", c.clientSecret);
-  const data = await (
-    await checked(request, oauth(c).token, { method: "POST", body })
-  ).json();
-  if (!data.access_token) throw Error("No access token");
+  const useDefault =
+    c.type === "gdrive" &&
+    c.defaultGoogleClient &&
+    c.clientId === googleClientId();
+  const secret = useDefault
+    ? process.env.SLATEDOCK_GOOGLE_CLIENT_SECRET?.trim()
+    : c.clientSecret;
+  const proxy =
+    useDefault && process.env.SLATEDOCK_GOOGLE_TOKEN_PROXY_URL?.trim();
+  if (secret) body.set("client_secret", secret);
+  const endpoint = proxy ? googleTokenProxy(proxy) : oauth(c).token;
+  const response = await request(endpoint, {
+    method: "POST",
+    body,
+    redirect: "error",
+  });
+  const data = await response.json().catch(() => null);
+  const failure =
+    data &&
+    providerError(data, [
+      secret,
+      values.code,
+      values.code_verifier,
+      values.refresh_token,
+      data.access_token,
+      data.refresh_token,
+      data.id_token,
+    ]);
+  if (failure) throw failure;
+  if (!response.ok || !data?.access_token)
+    throw new OAuthError(
+      response.ok
+        ? "Token response did not include an access token."
+        : "Token exchange failed (HTTP " + response.status + ").",
+    );
   if (data.refresh_token) c.refreshToken = data.refresh_token;
   return {
     value: String(data.access_token),

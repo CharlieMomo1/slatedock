@@ -5,6 +5,9 @@ import { CachedProvider, CloudProvider, parts, type Config } from "./base.js";
 import {
   GoogleDriveProvider,
   OneDriveProvider,
+  OAuthError,
+  googleClientId,
+  providerError,
   exchange,
   oauth,
 } from "./drives.js";
@@ -44,9 +47,7 @@ export async function cloudSettings(
     return "http://127.0.0.1:" + port + "/api/cloud/callback";
   }
   const defaults = {
-    gdrive:
-      process.env.SLATEDOCK_GOOGLE_CLIENT_ID?.trim() ||
-      "567273766156-10m525h64rlnq2rr91hl4v96mjlgroe8.apps.googleusercontent.com",
+    gdrive: googleClientId(),
     onedrive: process.env.SLATEDOCK_ONEDRIVE_CLIENT_ID?.trim(),
   };
   app.get("/api/cloud/redirect", () => ({
@@ -132,11 +133,8 @@ export async function cloudSettings(
     const config: Config = {
       type: c.type,
       clientId,
-      clientSecret: custom
-        ? c.clientSecret
-        : c.type === "gdrive"
-          ? process.env.SLATEDOCK_GOOGLE_CLIENT_SECRET
-          : undefined,
+      defaultGoogleClient: c.type === "gdrive" && !custom,
+      clientSecret: custom ? c.clientSecret : undefined,
       appFolder: c.type === "onedrive" && writable,
       name: "",
       root: "",
@@ -167,39 +165,67 @@ export async function cloudSettings(
     });
     return { ticket, url: settings.authorize + "?" + params };
   });
-  app.get<{ Querystring: { state: string; code: string } }>(
-    "/api/cloud/callback",
-    async (req, reply) => {
-      const { state, code } = req.query;
-      const slot =
-        state && Array.from(pending.values()).find((p) => p.state === state);
-      reply
-        .header("Cache-Control", "no-store")
-        .header("Referrer-Policy", "no-referrer");
-      if (!slot)
-        return reply.code(400).send("Invalid or expired authorization.");
-      slot.state = "";
-      try {
-        if (!code) throw Error();
-        await exchange(
-          slot.config,
-          {
-            code,
-            code_verifier: slot.verifier,
-            grant_type: "authorization_code",
-            redirect_uri: callback(),
-          },
-          request,
+  app.get<{
+    Querystring: {
+      state: string;
+      code?: string;
+      error?: string;
+      error_description?: string;
+    };
+  }>("/api/cloud/callback", async (req, reply) => {
+    const { state, code } = req.query;
+    const slot =
+      state && Array.from(pending.values()).find((p) => p.state === state);
+    reply
+      .type("text/plain; charset=utf-8")
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Cache-Control", "no-store")
+      .header("Referrer-Policy", "no-referrer");
+    if (!slot) return reply.code(400).send("Invalid or expired authorization.");
+    slot.state = "";
+    try {
+      const failure = providerError(req.query, [
+        code,
+        state,
+        slot.verifier,
+        slot.config.clientSecret,
+        slot.config.defaultGoogleClient
+          ? process.env.SLATEDOCK_GOOGLE_CLIENT_SECRET
+          : undefined,
+      ]);
+      if (failure) throw failure;
+      if (typeof code !== "string" || !code)
+        throw new OAuthError("Missing authorization code.");
+      await exchange(
+        slot.config,
+        {
+          code,
+          code_verifier: slot.verifier,
+          grant_type: "authorization_code",
+          redirect_uri: callback(),
+        },
+        request,
+      );
+      if (!slot.config.refreshToken)
+        throw new OAuthError(
+          "No refresh token returned. Sign in again and grant offline access.",
         );
-        if (!slot.config.refreshToken) throw Error();
-        slot.status = "connected";
-        return "Authorized. Close this tab and return to Slatedock.";
-      } catch {
-        slot.status = "failed";
-        return reply.code(400).send("Authorization failed. Please try again.");
-      }
-    },
-  );
+      slot.status = "connected";
+      return "Authorized. Close this tab and return to Slatedock.";
+    } catch (error) {
+      slot.status = "failed";
+      const provider = slot.config.type === "gdrive" ? "Google" : "Microsoft";
+      const detail =
+        error instanceof OAuthError
+          ? error.message
+          : "Could not contact the token endpoint. Please try again.";
+      const message = provider + " authorization failed: " + detail;
+      // Fastify logging is disabled by default in the desktop server.
+      if (app.log.level === "silent" || !app.log.level) console.warn(message);
+      else app.log.warn(message);
+      return reply.code(400).send(message);
+    }
+  });
   app.post<{ Body: { ticket: string } }>("/api/cloud/status", (req) => ({
     status: pending.get(req.body?.ticket)?.status ?? "failed",
   }));

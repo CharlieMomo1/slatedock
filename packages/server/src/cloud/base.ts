@@ -18,6 +18,7 @@ export type Config = {
   username?: string;
   password?: string;
   clientId?: string;
+  defaultGoogleClient?: boolean;
   appFolder?: boolean;
   clientSecret?: string;
   refreshToken?: string;
