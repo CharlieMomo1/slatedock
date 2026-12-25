@@ -265,6 +265,31 @@ for (const scenario of [
   });
 }
 
+test("Google sign-in uses the built-in desktop client without configuration", async (t) => {
+  const previous = process.env.SLATEDOCK_GOOGLE_CLIENT_ID;
+  delete process.env.SLATEDOCK_GOOGLE_CLIENT_ID;
+  t.after(() => {
+    if (previous !== undefined)
+      process.env.SLATEDOCK_GOOGLE_CLIENT_ID = previous;
+  });
+  const app = await buildApp([]);
+  t.after(() => app.close());
+  assert.equal(
+    (await app.inject("/api/cloud/redirect")).json().defaults.gdrive,
+    true,
+  );
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/cloud/oauth",
+    payload: { type: "gdrive", clientId: "" },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.equal(
+    new URL(response.json().url).searchParams.get("client_id"),
+    "567273766156-10m525h64rlnq2rr91hl4v96mjlgroe8.apps.googleusercontent.com",
+  );
+});
+
 test("configured desktop clients use PKCE, scoped access and the OneDrive app folder", async (t) => {
   for (const [key, id] of Object.entries({
     SLATEDOCK_GOOGLE_CLIENT_ID: "google-client",

@@ -44,7 +44,9 @@ export async function cloudSettings(
     return "http://127.0.0.1:" + port + "/api/cloud/callback";
   }
   const defaults = {
-    gdrive: process.env.SLATEDOCK_GOOGLE_CLIENT_ID?.trim(),
+    gdrive:
+      process.env.SLATEDOCK_GOOGLE_CLIENT_ID?.trim() ||
+      "567273766156-10m525h64rlnq2rr91hl4v96mjlgroe8.apps.googleusercontent.com",
     onedrive: process.env.SLATEDOCK_ONEDRIVE_CLIENT_ID?.trim(),
   };
   app.get("/api/cloud/redirect", () => ({

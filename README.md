@@ -148,8 +148,10 @@ Drive or OneDrive, choose **Sign in with Google** or **Sign in with Microsoft**
 and complete consent on the same machine running Slatedock. The library
 connects automatically with Direct-to-Cloud enabled.
 
-To supply a default desktop OAuth client, set `SLATEDOCK_GOOGLE_CLIENT_ID`
-or `SLATEDOCK_ONEDRIVE_CLIENT_ID` in the server environment before launch.
+Google Drive uses a built-in desktop OAuth client ID. Set `SLATEDOCK_GOOGLE_CLIENT_ID`
+before launch to override it. A custom ID in **Advanced options** takes
+precedence over both. For OneDrive, set `SLATEDOCK_ONEDRIVE_CLIENT_ID` to
+supply a default client.
 If your Google desktop registration requires a secret, also set
 `SLATEDOCK_GOOGLE_CLIENT_SECRET`. Slatedock uses PKCE with a loopback
 callback. Configure your OAuth app for the redirect URI shown in **Advanced
