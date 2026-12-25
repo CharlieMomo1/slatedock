@@ -45,7 +45,11 @@ function Tracker({ id, reset }: { id: string; reset: () => void }) {
   return (
     <section className="panel job">
       <small className="label" role="status">
-        {s.status.toUpperCase()}
+        {s.operation && s.status === "downloading"
+          ? "UPLOADING"
+          : s.operation && s.status === "crawling"
+            ? "CHECKING FILES"
+            : s.status.toUpperCase()}
       </small>
       <h1>{s.slug}</h1>
       <div className="row">
@@ -78,7 +82,7 @@ function Tracker({ id, reset }: { id: string; reset: () => void }) {
           )}
           <button onClick={() => action("cancel")}>
             <X />
-            Cancel download
+            {s.operation ? "Cancel sync" : "Cancel download"}
           </button>
         </div>
       )}

@@ -1,4 +1,5 @@
 import { registerDownloads } from "./download/jobs.js";
+import { SyncJob } from "./download/sync.js";
 import type { FastifyInstance } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "./db.js";
@@ -163,11 +164,14 @@ export async function registerLibrary(
   }
   await scan(undefined, true);
   let busy = false;
-  const downloading = registerDownloads(
+  function storage(id: string) {
+    return providers.find((p) => p.id === id) ?? cloud.connected.get(id);
+  }
+  const { downloading, start } = registerDownloads(
     app,
     (id) => {
       if (busy) return undefined;
-      const p = providers.find((p) => p.id === id) ?? cloud.connected.get(id);
+      const p = storage(id);
       if (p?.type !== "local" && p?.writeFile) return p;
       return p instanceof LocalProvider ? p.directories[0] : sources.get(id);
     },
@@ -296,6 +300,73 @@ export async function registerLibrary(
       };
     });
   app.get("/api/courses", cards);
+  function containsDatabase(root: string) {
+    const file = db.prepare("PRAGMA database_list").get()?.file;
+    if (typeof file !== "string" || !file) return false;
+    const path = relative(root, file);
+    return !isAbsolute(path) && !path.startsWith(".." + sep);
+  }
+  app.post<{
+    Params: Pick<Params, "sourceId" | "slug">;
+    Body: { destinationSourceId: string; deleteLocalAfterVerify: boolean };
+  }>("/api/courses/:sourceId/:slug/sync-cloud", async (req, reply) => {
+    if (busy || downloading()) return reply.code(409).send();
+    const { sourceId, slug } = req.params;
+    const { destinationSourceId, deleteLocalAfterVerify } = req.body ?? {};
+    if (
+      typeof destinationSourceId !== "string" ||
+      typeof deleteLocalAfterVerify !== "boolean" ||
+      !slug ||
+      slug === "." ||
+      slug === ".." ||
+      /[\\/\0]/.test(slug)
+    )
+      return reply.code(400).send();
+    const source = library.get(key(req.params));
+    if (!source) return reply.code(404).send();
+    const { provider, root, manifest } = source;
+    const destination = storage(destinationSourceId);
+    if (
+      !(provider instanceof LocalProvider) ||
+      !(destination instanceof CachedProvider) ||
+      !destination.writeFile ||
+      containsDatabase(root)
+    )
+      return reply.code(403).send();
+    const cloudKey = key({ sourceId: destinationSourceId, slug });
+    if (
+      library.has(cloudKey) ||
+      db
+        .prepare("SELECT 1 FROM courses WHERE source_id=? AND slug=?")
+        .get(destinationSourceId, slug)
+    )
+      return reply.code(409).send();
+    const job = new SyncJob(slug, destination, deleteLocalAfterVerify);
+    async function index() {
+      await scan(destinationSourceId);
+      const copy = library.get(cloudKey);
+      if (copy?.root !== slug || copy.manifest.course.id !== manifest.course.id)
+        throw Error("Cloud course missing");
+    }
+    function migrate() {
+      transaction(db, () => {
+        for (const table of ["progress", "notes"])
+          db.prepare(
+            "UPDATE " + table + " SET source_id=? WHERE source_id=? AND slug=?",
+          ).run(destinationSourceId, sourceId, slug);
+        db.prepare("DELETE FROM courses WHERE source_id=? AND slug=?").run(
+          sourceId,
+          slug,
+        );
+      });
+      library.delete(key(req.params));
+    }
+    return reply
+      .code(202)
+      .send(
+        start(job, () => job.run(provider, root, manifest, index, migrate)),
+      );
+  });
   app.delete<{ Params: Pick<Params, "sourceId" | "slug"> }>(
     "/api/courses/:sourceId/:slug",
     async (req, reply) => {
@@ -317,14 +388,8 @@ export async function registerLibrary(
         // Resolve only a discovered root. A cached manifest may refer to an older folder.
         const raw =
           provider instanceof CachedProvider ? provider.source : provider;
-        if (raw instanceof LocalProvider) {
-          const file = db.prepare("PRAGMA database_list").get()?.file;
-          if (typeof file === "string" && file) {
-            const path = relative(root, file);
-            if (!isAbsolute(path) && !path.startsWith(".." + sep))
-              return reply.code(409).send();
-          }
-        }
+        if (raw instanceof LocalProvider && containsDatabase(root))
+          return reply.code(409).send();
         if (
           raw instanceof CloudProvider &&
           (await raw.folders()).filter((name) => name === root).length !== 1
@@ -369,6 +434,7 @@ export async function registerLibrary(
     return c
       ? {
           ...c.manifest,
+          sourceType: c.provider.type,
           progress: progress(c),
           canDelete: canDelete(c.provider),
         }

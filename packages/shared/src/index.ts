@@ -60,6 +60,7 @@ export const manifestSchema = z.object({
 });
 export type CourseManifest = z.infer<typeof manifestSchema>;
 export interface DownloadStatus {
+  operation?: "sync" | "move";
   jobId: string;
   slug: string;
   sourceId: string;

@@ -47,7 +47,7 @@ export class LocalProvider implements StorageProvider {
     }
     return courses;
   }
-  async deleteCourse(root: string) {
+  async checkRoot(root: string) {
     const original = this.roots.get(root);
     if (
       !original ||
@@ -65,6 +65,9 @@ export class LocalProvider implements StorageProvider {
       (await realpath(root)) !== root
     )
       throw Error("Course directory changed");
+  }
+  async deleteCourse(root: string) {
+    await this.checkRoot(root);
     await rm(root, { recursive: true, maxRetries: 3 });
     this.roots.delete(root);
   }

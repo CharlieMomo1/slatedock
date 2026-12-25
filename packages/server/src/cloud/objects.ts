@@ -166,7 +166,7 @@ export class S3Provider extends CloudProvider {
       },
     }).done();
     this.uploads?.add(path);
-    if (path.endsWith("/course.json")) this.uploads = undefined;
+    if (/^[^/]+\/course\.json$/.test(path)) this.uploads = undefined;
   }
 }
 

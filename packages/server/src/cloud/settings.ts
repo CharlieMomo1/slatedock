@@ -43,7 +43,14 @@ export async function cloudSettings(
     const port = address && typeof address !== "string" ? address.port : 4173;
     return "http://127.0.0.1:" + port + "/api/cloud/callback";
   }
-  app.get("/api/cloud/redirect", () => ({ url: callback() }));
+  const defaults = {
+    gdrive: process.env.SLATEDOCK_GOOGLE_CLIENT_ID?.trim(),
+    onedrive: process.env.SLATEDOCK_ONEDRIVE_CLIENT_ID?.trim(),
+  };
+  app.get("/api/cloud/redirect", () => ({
+    url: callback(),
+    defaults: { gdrive: !!defaults.gdrive, onedrive: !!defaults.onedrive },
+  }));
   const pending = new Map<string, Pending>();
   const connected = new Map<string, CachedProvider>();
   const saved = new Map<
@@ -103,7 +110,7 @@ export async function cloudSettings(
       if (
         slot?.status !== "connected" ||
         slot.config.type !== c.type ||
-        slot.config.writable !== c.writable
+        (input.writable !== undefined && slot.config.writable !== c.writable)
       )
         throw Error();
       return { ...slot.config, root: c.root, name: c.name };
@@ -113,8 +120,26 @@ export async function cloudSettings(
   }
   app.post<{ Body: Input }>("/api/cloud/oauth", (req, reply) => {
     const c = req.body;
-    if (!["gdrive", "onedrive"].includes(c?.type) || !c.clientId)
+    if (c?.type !== "gdrive" && c?.type !== "onedrive")
       return reply.code(400).send();
+    const custom = typeof c.clientId === "string" ? c.clientId.trim() : "";
+    const clientId = custom || defaults[c.type];
+    const writable = c.writable !== false;
+    if (!clientId || (!custom && (!writable || c.clientSecret)))
+      return reply.code(400).send();
+    const config: Config = {
+      type: c.type,
+      clientId,
+      clientSecret: custom
+        ? c.clientSecret
+        : c.type === "gdrive"
+          ? process.env.SLATEDOCK_GOOGLE_CLIENT_SECRET
+          : undefined,
+      appFolder: c.type === "onedrive" && writable,
+      name: "",
+      root: "",
+      writable,
+    };
     const state = randomUUID(),
       ticket = randomUUID(),
       verifier = randomBytes(48).toString("base64url");
@@ -122,20 +147,13 @@ export async function cloudSettings(
       state,
       verifier,
       status: "waiting",
-      config: {
-        type: c.type,
-        clientId: c.clientId,
-        clientSecret: c.clientSecret,
-        name: "",
-        root: "",
-        writable: c.writable === true,
-      },
+      config,
     });
     setTimeout(() => pending.delete(ticket), 600000).unref();
-    const settings = oauth(c);
+    const settings = oauth(config);
     const params = new URLSearchParams({
       response_type: "code",
-      client_id: c.clientId,
+      client_id: clientId,
       redirect_uri: callback(),
       scope: settings.scope,
       state,
@@ -173,7 +191,7 @@ export async function cloudSettings(
         );
         if (!slot.config.refreshToken) throw Error();
         slot.status = "connected";
-        return "Connected. Close this tab and return to Slatedock to test and save.";
+        return "Authorized. Close this tab and return to Slatedock.";
       } catch {
         slot.status = "failed";
         return reply.code(400).send("Authorization failed. Please try again.");

@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { Cloud, ShieldCheck } from "lucide-react";
+import React, { useState, useEffect, useRef } from "react";
+import { Cloud, ShieldCheck, CloudUpload } from "lucide-react";
 import { api, useData } from "./api.js";
 export const labels: Record<string, string> = {
   local: "Local",
@@ -8,49 +8,217 @@ export const labels: Record<string, string> = {
   s3: "S3",
   webdav: "WebDAV",
 };
+export function SyncCourse({
+  id,
+  name,
+  settings,
+}: {
+  id: string;
+  name: string;
+  settings: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  const [move, setMove] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const sources = useData<
+    { id: string; type: string; writable: boolean; name?: string }[]
+  >(open ? "/api/sources" : "");
+  const targets = sources.data?.filter((s) => s.type !== "local" && s.writable);
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const destinationSourceId = new FormData(e.currentTarget).get(
+      "destination",
+    );
+    setBusy(true);
+    try {
+      await api("/api/courses/" + id + "/sync-cloud", "POST", {
+        destinationSourceId,
+        deleteLocalAfterVerify: move,
+      });
+      location.assign("/downloads");
+    } catch {
+      setError(
+        "Could not start sync. Check for an existing cloud copy or another active transfer.",
+      );
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <button
+        className="syncAction"
+        onClick={() => {
+          setOpen(true);
+          setError("");
+          setMove(false);
+          ref.current?.showModal();
+        }}
+      >
+        <CloudUpload />
+        Sync to cloud
+      </button>
+      <dialog
+        aria-label="Sync to cloud"
+        className="syncDialog"
+        ref={ref}
+        onClose={() => setOpen(false)}
+        onCancel={(e) => {
+          if (busy) e.preventDefault();
+        }}
+      >
+        <small className="label">SYNC TO CLOUD</small>
+        <h2>{name}</h2>
+        <form onSubmit={submit}>
+          {sources.error ? (
+            <p role="alert">Unable to load cloud libraries.</p>
+          ) : !targets ? (
+            <p>Loading libraries…</p>
+          ) : !targets.length ? (
+            <p>Connect a writable cloud library to upload this course.</p>
+          ) : (
+            <>
+              <label>
+                Cloud library
+                <select name="destination" required disabled={busy}>
+                  {targets.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name ?? s.id} · {labels[s.type]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p>
+                All files in this course folder will be uploaded and checked
+                against their local sizes.
+              </p>
+              <label className="moveOption">
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={move}
+                  onChange={(e) => setMove(e.target.checked)}
+                />
+                Remove local copy after verified upload
+              </label>
+              <p>
+                {move
+                  ? "Your notes and progress will move to the cloud course in this library. The local folder will be deleted."
+                  : "Your files, notes and progress will stay on this device."}
+              </p>
+            </>
+          )}
+          {error && <p role="alert">{error}</p>}
+          <div className="row">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => ref.current?.close()}
+            >
+              Cancel
+            </button>
+            {targets?.length ? (
+              <button className="primary" disabled={busy}>
+                {busy ? "Starting…" : move ? "Move to cloud" : "Start sync"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  ref.current?.close();
+                  settings();
+                }}
+              >
+                Storage settings
+              </button>
+            )}
+          </div>
+        </form>
+      </dialog>
+    </>
+  );
+}
 export function CloudForm() {
-  const redirect = useData<{ url: string }>("/api/cloud/redirect");
+  const redirect = useData<{ url: string; defaults: Record<string, boolean> }>(
+    "/api/cloud/redirect",
+  );
   const [type, change] = useState("gdrive");
-  const [writable, allow] = useState(false);
-  const [ticket, remember] = useState("");
+  const [writable, allow] = useState(true);
+  const [connection, remember] = useState<{
+    ticket: string;
+    type: string;
+    name: string;
+    root: string;
+    writable: boolean;
+  }>();
   const [status, update] = useState("");
   const [result, show] = useState("");
   const [busy, setBusy] = useState(false);
   const drive = type === "gdrive" || type === "onedrive";
+  const configured = redirect.data?.defaults[type];
   useEffect(() => {
-    if (!ticket || status !== "waiting") return;
-    const timer = setInterval(async () => {
+    if (!connection || status !== "waiting") return;
+    let live = true;
+    let timer: number;
+    async function poll() {
       try {
         const data = await api<{ status: string }>(
           "/api/cloud/status",
           "POST",
-          { ticket },
+          { ticket: connection!.ticket },
         );
+        if (!live) return;
+        if (data.status === "waiting") {
+          timer = window.setTimeout(poll, 1200);
+          return;
+        }
+        if (data.status === "connected") {
+          update("saving");
+          try {
+            await api("/api/sources", "POST", connection);
+            location.reload();
+          } catch {
+            update("connected");
+            show(
+              "Authorized. Check folder access and the OS keyring, then retry connecting.",
+            );
+          }
+          return;
+        }
         update(data.status);
         if (data.status === "failed")
           show("Sign-in failed or expired. Try again.");
       } catch {
+        if (!live) return;
         update("failed");
         show("Connection lost. Please sign in again.");
       }
-    }, 1200);
-    return () => clearInterval(timer);
-  }, [ticket, status]);
+    }
+    timer = window.setTimeout(poll, 1200);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [connection, status]);
   function reset() {
-    remember("");
+    remember(undefined);
     update("");
     show("");
   }
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const command = (e.nativeEvent as SubmitEvent).submitter?.getAttribute(
-      "value",
-    );
+    const command =
+      (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") ||
+      (drive ? "oauth" : "test");
+    const form = new FormData(e.currentTarget);
     const data = {
-      ...Object.fromEntries(new FormData(e.currentTarget)),
+      ...Object.fromEntries(form),
+      name: String(form.get("name") || labels[type]),
       type,
       writable,
-      ticket,
+      ticket: connection?.ticket,
     };
     setBusy(true);
     show("");
@@ -66,7 +234,13 @@ export function CloudForm() {
           data,
         );
         popup.location.href = response.url;
-        remember(response.ticket);
+        remember({
+          ticket: response.ticket,
+          type,
+          writable,
+          name: data.name,
+          root: String(form.get("root") ?? ""),
+        });
         update("waiting");
       } else if (command === "save") {
         await api("/api/sources", "POST", data);
@@ -118,10 +292,12 @@ export function CloudForm() {
       </summary>
       <form autoComplete="off" onSubmit={submit}>
         <select
+          disabled={busy || status === "saving"}
           aria-label="Storage service"
           value={type}
           onChange={(e) => {
             reset();
+            allow(["gdrive", "onedrive"].includes(e.target.value));
             change(e.target.value);
           }}
         >
@@ -133,55 +309,96 @@ export function CloudForm() {
               </option>
             ))}
         </select>
-        <fieldset disabled={busy} key={type}>
-          {field("name", "Library name", "My course library", false, true)}
-          {field(
-            "root",
-            type === "gdrive"
-              ? "Parent folder ID"
-              : type === "s3"
-                ? "Key prefix"
-                : "Folder path",
-            type === "gdrive" ? "root" : "Optional, relative to storage root",
+        <fieldset
+          disabled={busy || status === "waiting" || status === "saving"}
+          key={type}
+        >
+          {!drive && (
+            <>
+              {field("name", "Library name", "My course library", false, true)}
+              {field(
+                "root",
+                type === "s3" ? "Key prefix" : "Folder path",
+                "Optional, relative to storage root",
+              )}
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={writable}
+                  onChange={(e) => {
+                    reset();
+                    allow(e.target.checked);
+                  }}
+                />
+                Enable Direct-to-Cloud uploads
+              </label>
+            </>
           )}
-          <label className="row">
-            <input
-              type="checkbox"
-              checked={writable}
-              onChange={(e) => {
-                reset();
-                allow(e.target.checked);
-              }}
-            />
-            Enable Direct-to-Cloud uploads
-          </label>
           {drive ? (
             <>
-              <p>Register this redirect URI in your OAuth app.</p>
-              <code>{redirect.data?.url ?? "Loading…"}</code>
-              {field("clientId", "OAuth client ID", "", false, true)}
-              {field(
-                "clientSecret",
-                "Client secret",
-                "Optional for public clients",
-                true,
-              )}
+              <details key={String(configured)} open={configured === false}>
+                <summary>Advanced options</summary>
+                {field("name", "Library name", labels[type])}
+                {field(
+                  "root",
+                  type === "gdrive"
+                    ? "Parent folder ID"
+                    : writable
+                      ? "App subfolder"
+                      : "Folder path",
+                  type === "gdrive" ? "Drive root" : "Optional",
+                )}
+                <p>Register this redirect URI in your OAuth app.</p>
+                <code>{redirect.data?.url ?? "Loading…"}</code>
+                {field(
+                  "clientId",
+                  "Custom OAuth Client ID",
+                  configured ? "Use configured desktop client" : "Required",
+                  false,
+                  configured === false || !writable,
+                )}
+                {field(
+                  "clientSecret",
+                  "Custom OAuth Client Secret",
+                  "Optional for public clients",
+                  true,
+                )}
+                <label>
+                  Access
+                  <select
+                    value={writable ? "write" : "read"}
+                    onChange={(e) => {
+                      reset();
+                      allow(e.target.value === "write");
+                    }}
+                  >
+                    <option value="write">Direct-to-Cloud</option>
+                    <option value="read">Read only (custom client)</option>
+                  </select>
+                </label>
+              </details>
               <small>
                 {type === "gdrive"
                   ? writable
                     ? "Drive file access covers files created or opened by this app."
                     : "Read-only Drive access"
                   : writable
-                    ? "Files.ReadWrite"
+                    ? "Access limited to this app’s OneDrive folder."
                     : "Files.Read"}
               </small>
-              <button value="oauth">
+              <button
+                value="oauth"
+                className="primary signIn"
+                disabled={configured === undefined && !redirect.error}
+              >
                 <ShieldCheck />
                 {status === "connected"
                   ? "Reconnect"
-                  : "Sign in with " + labels[type]}
+                  : "Sign in with " +
+                    (type === "gdrive" ? "Google" : "Microsoft")}
               </button>
               {status === "waiting" && <p>Finish signing in in the new tab.</p>}
+              {status === "saving" && <p>Connecting library…</p>}
             </>
           ) : type === "s3" ? (
             <>
@@ -204,23 +421,32 @@ export function CloudForm() {
               {field("password", "Password or app password", "", true)}
             </>
           )}
-          <p>
-            Saved credentials use your operating system’s keyring. Testing
-            checks folder listing access.
-          </p>
-          <div className="row">
-            <button value="test" disabled={drive && status !== "connected"}>
-              Test connection
-            </button>
-            <button
-              className="primary"
-              value="save"
-              disabled={drive && status !== "connected"}
-            >
-              Connect library
-            </button>
-          </div>
+          {(!drive || status === "connected") && (
+            <>
+              <p>
+                Saved credentials use your operating system’s keyring. Testing
+                checks folder listing access.
+              </p>
+              <div className="row">
+                <button value="test" disabled={drive && status !== "connected"}>
+                  Test connection
+                </button>
+                <button
+                  className="primary"
+                  value="save"
+                  disabled={drive && status !== "connected"}
+                >
+                  Connect library
+                </button>
+              </div>
+            </>
+          )}
         </fieldset>
+        {status === "waiting" && (
+          <button type="button" onClick={reset}>
+            Cancel sign-in
+          </button>
+        )}
         <p role="status">{busy ? "Connecting…" : result}</p>
       </form>
     </details>

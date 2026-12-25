@@ -6,6 +6,7 @@ export type Progress = {
   durationSeconds: number;
 };
 export type Detail = CourseManifest & {
+  sourceType: string;
   progress: Record<string, Progress>;
   canDelete: boolean;
 };

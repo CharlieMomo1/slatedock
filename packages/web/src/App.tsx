@@ -1,4 +1,4 @@
-import { CloudForm, labels } from "./Cloud.js";
+import { CloudForm, labels, SyncCourse } from "./Cloud.js";
 import { Downloads } from "./Downloads.js";
 import { FolderPath } from "./FolderPath.js";
 import { Download } from "lucide-react";
@@ -351,6 +351,13 @@ function Home({ settings }: { settings: () => void }) {
                       <HardDrive />
                       {labels[sourceType] ?? "Local"}
                     </span>
+                    {sourceType === "local" && (
+                      <SyncCourse
+                        id={enc(sourceId) + "/" + enc(course.slug)}
+                        name={course.name}
+                        settings={settings}
+                      />
+                    )}
                   </div>
                   <section>
                     <a href={path}>
@@ -397,6 +404,7 @@ function Home({ settings }: { settings: () => void }) {
   );
 }
 function Course({
+  settings,
   path,
   id,
   itemId,
@@ -404,6 +412,7 @@ function Course({
   path: string;
   id: string;
   itemId?: string;
+  settings: () => void;
 }) {
   const { data: c, error, set } = useData<Detail>("/api/courses/" + id);
   const [hidden, hide] = useState(
@@ -560,8 +569,15 @@ function Course({
             />
           ) : (
             <>
-              <div className="row">
+              <div className="row overviewActions">
                 <small className="label">COURSE OVERVIEW</small>
+                {c.sourceType === "local" && (
+                  <SyncCourse
+                    id={id}
+                    name={c.course.name}
+                    settings={settings}
+                  />
+                )}
                 {c.canDelete && (
                   <DeleteCourse
                     id={id}
@@ -672,6 +688,7 @@ export function App() {
         <Downloads settings={() => open("settings")} />
       ) : route === "course" && slug ? (
         <Course
+          settings={() => open("settings")}
           path={"/course/" + source + "/" + slug}
           id={source + "/" + slug}
           itemId={item && decodeURIComponent(item)}

@@ -104,26 +104,20 @@ export async function uploadTemp(
   }
   await rm(file);
 }
-export class Job {
+export class TransferJob {
   readonly control = new Control();
   readonly state: DownloadStatus;
-  readonly client: Coursera;
-  readonly discoveries = new Set<() => void>();
-  private started = 0;
+  readonly subscribers = new Set<() => void>();
+  protected started = 0;
   private elapsed = 0;
-  private bytes = 0;
-  private phase: DownloadStatus["status"] = "crawling";
+  protected bytes = 0;
+  protected phase: DownloadStatus["status"] = "crawling";
   finished?: Promise<void>;
-  constructor(
-    readonly options: Options,
-    cookie: string,
-    private request: typeof fetch,
-  ) {
-    this.client = new Coursera(cookie, this.control, request);
+  constructor(slug: string, sourceId: string) {
     this.state = {
       jobId: randomUUID(),
-      slug: options.slug,
-      sourceId: options.destinationSourceId,
+      slug,
+      sourceId,
       status: "crawling",
       current: "Loading curriculum",
       total: 0,
@@ -153,7 +147,6 @@ export class Job {
   action(command: string) {
     if (!this.active) return false;
     if (command === "cancel") {
-      this.client.clear();
       this.control.cancel();
       this.state.status = "canceled";
       return true;
@@ -172,6 +165,25 @@ export class Job {
       return true;
     }
     return false;
+  }
+  protected notify() {
+    for (const send of this.subscribers) send();
+  }
+}
+export class Job extends TransferJob {
+  readonly client: Coursera;
+  constructor(
+    readonly options: Options,
+    cookie: string,
+    private request: typeof fetch,
+  ) {
+    super(options.slug, options.destinationSourceId);
+    this.client = new Coursera(cookie, this.control, request);
+    this.control.cancellation.addEventListener(
+      "abort",
+      () => this.client.clear(),
+      { once: true },
+    );
   }
   async run(
     destination: string | StorageProvider,
@@ -209,7 +221,7 @@ export class Job {
           s.current = name;
           if (s.total === totalFiles) return;
           s.total = totalFiles;
-          for (const notify of this.discoveries) notify();
+          this.notify();
         },
       );
       await this.control.ready();
@@ -368,7 +380,14 @@ export function registerDownloads(
   rescan: (id: string) => Promise<void>,
   request = fetch,
 ) {
-  let job: Job | undefined;
+  let job: TransferJob | undefined;
+  function start(next: TransferJob, run: () => Promise<void>) {
+    job = next;
+    next.finished = run().finally(() => {
+      next.finished = undefined;
+    });
+    return { jobId: next.state.jobId };
+  }
   app.addHook("preClose", async () => {
     job?.action("cancel");
     await job?.finished;
@@ -382,11 +401,7 @@ export function registerDownloads(
       const path = destination(config.destinationSourceId);
       if (!path) throw Error();
       const next = new Job(config, auth(body), request);
-      job = next;
-      next.finished = next.run(path, rescan).finally(() => {
-        next.finished = undefined;
-      });
-      return reply.code(202).send({ jobId: next.state.jobId });
+      return reply.code(202).send(start(next, () => next.run(path, rescan)));
     } catch {
       return reply.code(400).send({
         message: "Check course URL, session, destination and options.",
@@ -428,7 +443,7 @@ export function registerDownloads(
         if (!stream.destroyed && !stream.writableNeedDrain)
           stream.write("data: " + JSON.stringify(current.snapshot()) + "\n\n");
       };
-      current.discoveries.add(send);
+      current.subscribers.add(send);
       try {
         while (!stream.destroyed) {
           send();
@@ -436,10 +451,10 @@ export function registerDownloads(
           await wait(350);
         }
       } finally {
-        current.discoveries.delete(send);
+        current.subscribers.delete(send);
         stream.end();
       }
     });
   }
-  return () => !!job?.finished;
+  return { downloading: () => !!job?.finished, start };
 }

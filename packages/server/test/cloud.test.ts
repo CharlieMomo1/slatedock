@@ -3,7 +3,18 @@ import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  rm,
+  writeFile,
+  readFile,
+  mkdir,
+  readdir,
+  symlink,
+} from "node:fs/promises";
+import type { StorageProvider } from "@slatedock/shared";
+import { LocalProvider } from "../src/local.js";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../src/db.js";
@@ -79,6 +90,275 @@ function fakeStore() {
     },
   };
 }
+for (const scenario of [
+  "copy",
+  "move",
+  "wrong size",
+  "manifest mismatch",
+  "late change",
+  "changed",
+  "link",
+  "sql rollback",
+  "cancel",
+]) {
+  test("local course sync: " + scenario, async (t) => {
+    const base = await mkdtemp(join(tmpdir(), "slatedock-sync-"));
+    const root = join(base, "local course");
+    await mkdir(join(root, "resource"), { recursive: true });
+    const all = { ...files, ".hidden": "hidden", "resource/empty": "" };
+    for (const [file, data] of Object.entries(all))
+      await writeFile(join(root, file), data);
+    if (scenario === "link")
+      await symlink(base, join(root, "outside"), "junction");
+    const uploaded = new Map<string, Buffer>();
+    const verified: string[] = [];
+    const remote: StorageProvider = {
+      type: "webdav",
+      id: "cloud",
+      async listCourses() {
+        return uploaded.has("course.json")
+          ? [{ rootPath: "demo", slug: "demo" }]
+          : [];
+      },
+      async readFile(_, path) {
+        return uploaded.get(path)!;
+      },
+      async streamFile(_, path) {
+        return Readable.from(uploaded.get(path)!);
+      },
+      async writeFile(folder, path, stream, size) {
+        assert.equal(folder, "demo");
+        assert.equal(verified.length, uploaded.size);
+        assert.ok(!uploaded.has("course.json"));
+        const data = await bounded(stream, 100000);
+        assert.equal(data.length, size);
+        uploaded.set(path, data);
+        if (scenario === "changed")
+          await writeFile(join(root, "new.txt"), "changed");
+        if (scenario === "late change" && path === "course.json")
+          await writeFile(join(root, "after.txt"), "new");
+      },
+      async statFile(_, path) {
+        verified.push(path);
+        return {
+          size:
+            uploaded.get(path)!.length +
+            ((scenario === "wrong size" && path === "film.mp4") ||
+            (scenario === "manifest mismatch" && path === "course.json")
+              ? 1
+              : 0),
+          contentType: "application/octet-stream",
+        };
+      },
+      async deleteCourse() {
+        uploaded.clear();
+      },
+    };
+    const db = openDatabase(":memory:");
+    const app = await buildApp(
+      [
+        new LocalProvider("local", [base]),
+        remote,
+        { ...remote, id: "readonly", writeFile: undefined },
+      ],
+      db,
+    );
+    t.after(async () => {
+      await app.close();
+      await rm(base, { recursive: true, force: true });
+    });
+    const start = (
+      destinationSourceId = "cloud",
+      deleteLocalAfterVerify: unknown = scenario !== "copy",
+    ) =>
+      app.inject({
+        method: "POST",
+        url: "/api/courses/local/demo/sync-cloud",
+        payload: { destinationSourceId, deleteLocalAfterVerify },
+      });
+    assert.equal((await start("readonly")).statusCode, 403);
+    assert.equal((await start("local")).statusCode, 403);
+    assert.equal((await start("cloud", "false")).statusCode, 400);
+    await app.inject({
+      method: "POST",
+      url: "/api/notes/local/demo/one",
+      payload: { positionSeconds: 4, markdown: "keep this" },
+    });
+    await app.inject({
+      method: "PUT",
+      url: "/api/progress/local/demo/one",
+      payload: { positionSeconds: 5, durationSeconds: 6, completed: true },
+    });
+    if (scenario === "sql rollback")
+      db.exec(
+        "CREATE TRIGGER reject_move BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT,'blocked'); END;",
+      );
+    const result = await start();
+    assert.equal(result.statusCode, 202);
+    const url = "/api/downloads/" + result.json().jobId;
+    if (scenario === "cancel") {
+      await app.inject({ method: "POST", url: url + "/pause" });
+      await app.inject({ method: "POST", url: url + "/cancel" });
+    }
+    const events = (await app.inject(url + "/events")).body
+      .trim()
+      .split("\n\n")
+      .map((row) => JSON.parse(row.slice(6)));
+    const last = events.at(-1);
+    const success = ["copy", "move"].includes(scenario);
+    assert.equal(
+      last.status,
+      success ? "completed" : scenario === "cancel" ? "canceled" : "failed",
+      JSON.stringify(last),
+    );
+    const moved = scenario === "move";
+    const owner = moved ? "cloud" : "local";
+    assert.equal(
+      (await app.inject("/api/notes/" + owner + "/demo/one")).json()[0]
+        .markdown,
+      "keep this",
+    );
+    assert.equal(
+      (await app.inject("/api/courses/" + owner + "/demo")).json().progress.one
+        .positionSeconds,
+      5,
+    );
+    if (moved) {
+      assert.deepEqual(await readdir(base), []);
+      assert.equal(
+        (await app.inject("/api/courses/local/demo")).statusCode,
+        404,
+      );
+    } else
+      assert.equal(await readFile(join(root, "film.mp4"), "utf8"), "abcdef");
+    if (success) {
+      assert.equal(verified.at(-1), "course.json");
+      assert.equal(verified.length, Object.keys(all).length);
+      for (const [file, data] of Object.entries(all))
+        assert.equal(uploaded.get(file)?.toString(), data);
+      assert.ok(
+        events.some((e) => e.completed === 1 && e.status === "downloading"),
+      );
+      assert.equal(last.completed, last.total);
+      assert.equal(last.sourceId, "cloud");
+      assert.equal(
+        (await app.inject("/api/search?q=Geometry")).json().length,
+        moved ? 1 : 2,
+      );
+      if (!moved) {
+        assert.equal((await start()).statusCode, 409);
+        assert.deepEqual(
+          (await app.inject("/api/notes/cloud/demo/one")).json(),
+          [],
+        );
+      }
+    } else if (scenario === "late change") {
+      assert.equal(await readFile(join(root, "after.txt"), "utf8"), "new");
+      assert.ok(uploaded.has("course.json"));
+    } else if (scenario !== "sql rollback") {
+      assert.equal(
+        verified.includes("course.json"),
+        scenario === "manifest mismatch",
+      );
+      assert.equal(uploaded.size, 0);
+    }
+  });
+}
+
+test("configured desktop clients use PKCE, scoped access and the OneDrive app folder", async (t) => {
+  for (const [key, id] of Object.entries({
+    SLATEDOCK_GOOGLE_CLIENT_ID: "google-client",
+    SLATEDOCK_ONEDRIVE_CLIENT_ID: "ms-client",
+  })) {
+    const previous = process.env[key];
+    process.env[key] = id;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  const store = fakeStore();
+  let challenge = "";
+  let appRoot = false,
+    listed = false;
+  const app = await buildApp(
+    [],
+    openDatabase(":memory:"),
+    async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith("/token")) {
+        const params = new URLSearchParams(String(init?.body));
+        if (params.has("code"))
+          assert.equal(
+            createHash("sha256")
+              .update(params.get("code_verifier")!)
+              .digest("base64url"),
+            challenge,
+          );
+        return Response.json({
+          access_token: "access",
+          refresh_token: "refresh",
+        });
+      }
+      if (path.endsWith("/special/approot")) {
+        appRoot = true;
+        return Response.json({ id: "scoped" });
+      }
+      if (path.endsWith("/items/scoped/children")) {
+        listed = true;
+        return Response.json({ value: [] });
+      }
+      if (path.endsWith("/files")) return Response.json({ files: [] });
+      throw Error("unexpected endpoint");
+    },
+    store,
+  );
+  t.after(() => app.close());
+  const redirect = (await app.inject("/api/cloud/redirect")).json();
+  assert.deepEqual(redirect.defaults, { gdrive: true, onedrive: true });
+  for (const type of ["gdrive", "onedrive"]) {
+    const post = (url: string, payload: object) =>
+      app.inject({ method: "POST", url, payload });
+    const { ticket, url } = (await post("/api/cloud/oauth", { type })).json();
+    const params = new URL(url).searchParams;
+    assert.equal(
+      params.get("client_id"),
+      type === "gdrive" ? "google-client" : "ms-client",
+    );
+    assert.equal(params.get("redirect_uri"), redirect.url);
+    assert.equal(
+      params.get("scope"),
+      type === "gdrive"
+        ? "https://www.googleapis.com/auth/drive.file"
+        : "offline_access Files.ReadWrite.AppFolder",
+    );
+    assert.equal(params.get("code_challenge_method"), "S256");
+    challenge = params.get("code_challenge")!;
+    assert.equal(
+      (
+        await app.inject(
+          "/api/cloud/callback?code=test&state=" + params.get("state"),
+        )
+      ).statusCode,
+      200,
+    );
+    const added = await post("/api/sources", { ticket, type, name: type });
+    assert.equal(added.statusCode, 200);
+    assert.equal(
+      JSON.parse((await store.load(added.json().id))!).writable,
+      true,
+    );
+    assert.equal(
+      (await post("/api/cloud/oauth", { type, writable: false })).statusCode,
+      400,
+    );
+    const custom = (
+      await post("/api/cloud/oauth", { type, clientId: "override" })
+    ).json();
+    assert.equal(new URL(custom.url).searchParams.get("client_id"), "override");
+  }
+  assert.ok(appRoot && listed);
+});
 test("WebDAV settings, persistent metadata, search, rescan and validated media ranges", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "cache-"));
   const file = join(dir, "app.sqlite");

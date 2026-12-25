@@ -143,26 +143,31 @@ course directories are protected from replacement.
 
 ## Cloud storage
 
-Open **Settings → Connect cloud storage**. Give the source a name and
-select the parent of your course folders. Access is read-only by default.
-Enable **Direct-to-Cloud uploads** before signing in if you want this
-library to appear as a download destination.
+Open **Settings → Connect cloud storage** and select a provider. For Google
+Drive or OneDrive, choose **Sign in with Google** or **Sign in with Microsoft**
+and complete consent on the same machine running Slatedock. The library
+connects automatically with Direct-to-Cloud enabled.
 
-For Google Drive and OneDrive, register the redirect URI displayed in
-Settings with your OAuth application. At the default port it is
-`http://127.0.0.1:4173/api/cloud/callback`. Enter your client ID and the
-client secret if required by your registration. Select **Sign in** and
-complete consent on the same machine running Slatedock.
+To supply a default desktop OAuth client, set `SLATEDOCK_GOOGLE_CLIENT_ID`
+or `SLATEDOCK_ONEDRIVE_CLIENT_ID` in the server environment before launch.
+If your Google desktop registration requires a secret, also set
+`SLATEDOCK_GOOGLE_CLIENT_SECRET`. Slatedock uses PKCE with a loopback
+callback. Configure your OAuth app for the redirect URI shown in **Advanced
+options** (`http://127.0.0.1:4173/api/cloud/callback` at the default port).
+Without a default client, this section opens for you to enter your own ID
+and optional secret. You can also customize the library name, choose a
+parent folder or use a read-only custom client.
 
 | Service | Configuration |
 | --- | --- |
 | Google Drive | Enable the Drive API. Use the parent folder ID from the Drive URL or leave it blank for the root. Read-only mode requests `drive.readonly`. Upload mode uses `drive.file`, which limits visibility to files the app can access. Start at the root for a new upload library. |
-| OneDrive | Use a Microsoft app registration supporting the common tenant endpoint and delegated `offline_access` with `Files.Read` or `Files.ReadWrite`. Enter the folder path relative to your drive. |
+| OneDrive | Use a Microsoft desktop app registration with delegated `offline_access` and `Files.ReadWrite.AppFolder`. New writable connections use the dedicated app folder. The optional path is relative to that folder. Read-only custom clients use `Files.Read` from the drive root. |
 | S3-compatible | Enter bucket, region, optional key prefix, access key ID and secret. Leave endpoint blank for AWS or enter a path-style endpoint for compatible services. Grant listing and reading, plus object and multipart writes for uploads. |
 | WebDAV | Enter the collection URL, optional credentials and relative folder. The server must support PROPFIND, HEAD and byte ranges. Uploads require MKCOL and PUT. Use HTTPS for remote endpoints. HTTP is accepted on loopback only. |
 
+For S3 and WebDAV, select **Enable Direct-to-Cloud uploads** to allow writes.
 Choose **Test connection** to check folder listing, then **Connect library**
-to save and index the source. Testing does not write an object. Saved
+to save and index the source. Saved
 credentials use the operating system keyring, which must be available and
 unlocked. Removing a source deletes its saved settings, progress and notes.
 Course files remain in storage.
@@ -177,6 +182,20 @@ remote size, then removes the staged file. Files larger than 400 MB bypass
 disk staging. The manifest is uploaded last. Slatedock attempts to remove
 unfinished uploads after a failure or cancellation. If the provider rejects
 cleanup, inspect the destination before retrying.
+
+### Copy or move a local course
+
+Choose **Sync to cloud** on a local course card or its overview. Pick a
+writable library and select **Start sync** to keep the local course and its
+study history. This is a one-time upload of every file in the course folder,
+including hidden files. An existing course with the same slug blocks the upload.
+
+Select **Remove local copy after verified upload** to move the course.
+Slatedock verifies each remote file's byte size, uploads `course.json` last,
+then indexes the cloud course before removing the local copy. Your notes and
+progress remain in local SQLite and follow the cloud course. They are never
+uploaded as part of the migration. If you launched with `--dir` pointing at
+the moved course itself, use its parent directory on the next launch.
 
 ## Contributing
 

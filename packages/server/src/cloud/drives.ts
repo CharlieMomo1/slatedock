@@ -35,7 +35,7 @@ export function oauth(config: Config) {
       ? "https://www.googleapis.com/auth/" +
         (config.writable ? "drive.file" : "drive.readonly")
       : "offline_access " +
-        (config.writable ? "Files.ReadWrite" : "Files.Read"),
+        (config.writable ? "Files.ReadWrite.AppFolder" : "Files.Read"),
   };
 }
 export async function exchange(
@@ -128,9 +128,21 @@ abstract class Drive extends CloudProvider {
       this.listings.set(parent, await this.children(parent));
     return this.listings.get(parent)!;
   }
+  private appRoot?: string;
   private async parent(dirs: string[], create = false) {
     let id =
       this.config.type === "gdrive" ? this.config.root || "root" : "root";
+    if (this.type === "onedrive" && this.config.appFolder) {
+      if (!this.appRoot) {
+        const folder = await (
+          await this.api(graph + "/special/approot")
+        ).json();
+        if (typeof folder.id !== "string" || !folder.id || folder.id === "root")
+          throw Error("Missing OneDrive app folder");
+        this.appRoot = folder.id;
+      }
+      id = this.appRoot!;
+    }
     if (this.config.type === "onedrive" && this.config.root)
       dirs = [...parts(this.config.root), ...dirs];
     for (const name of dirs) {
@@ -169,7 +181,7 @@ abstract class Drive extends CloudProvider {
     await this.removeById(matches[0].id);
   }
   private async removeById(id: string) {
-    if (!id || id === "root" || id === this.config.root)
+    if (!id || id === "root" || id === this.config.root || id === this.appRoot)
       throw Error("Invalid folder");
     const url =
       this.type === "gdrive"
@@ -196,6 +208,29 @@ abstract class Drive extends CloudProvider {
     const parent = await this.parent(segments, true);
     if ((await this.list(parent)).some((e) => e.name === name))
       throw Error("Already exists");
+    if (size === 0) {
+      const response =
+        this.type === "gdrive"
+          ? await this.api(google + "?supportsAllDrives=true", {
+              method: "POST",
+              headers: json,
+              body: JSON.stringify({
+                name,
+                parents: [parent],
+                mimeType: "application/octet-stream",
+              }),
+            })
+          : await this.api(
+              item(parent) +
+                ":/" +
+                enc(name) +
+                ":/content?@microsoft.graph.conflictBehavior=fail",
+              { method: "PUT", body: new Uint8Array(0) },
+            );
+      await response.body?.cancel();
+      this.listings.delete(parent);
+      return;
+    }
     const url = new URL(await this.send(parent, name, size));
     if (url.protocol !== "https:") throw Error("Invalid upload session");
     for await (const { start, buf } of chunks(stream, size)) {

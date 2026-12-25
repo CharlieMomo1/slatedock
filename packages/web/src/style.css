@@ -242,6 +242,64 @@ article section > a {
   gap: 6px;
   font-size: 13px;
 }
+.cover .syncAction {
+  position: absolute;
+  right: 12px;
+  top: 8px;
+  background: #05183155;
+  border: 1px solid #ffffff55;
+  color: white;
+  font-size: 13px;
+  padding: 6px 10px;
+}
+.cover .syncAction:hover {
+  background: #05183199;
+}
+.overviewActions {
+  flex-wrap: wrap;
+}
+.overviewActions .syncAction {
+  color: var(--blue);
+  margin-left: auto;
+}
+.syncDialog {
+  color: light-dark(#172943, #edf3fd);
+  width: min(460px, 94vw);
+  overflow-wrap: anywhere;
+}
+.syncDialog select {
+  width: 100%;
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.syncDialog p {
+  margin: 10px 0 18px;
+  font-size: 14px;
+}
+.moveOption {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+.moveOption input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  flex-shrink: 0;
+}
+.cloud .signIn {
+  width: 100%;
+  margin-top: 14px;
+}
+.cloud details {
+  margin: 0 0 12px;
+}
+.cloud details summary {
+  font-size: 14px;
+  margin-bottom: 10px;
+}
 .tone1 {
   background: linear-gradient(115deg, #00555b, #04918a);
 }
