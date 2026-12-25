@@ -4,6 +4,21 @@ import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 export class DownloadError extends Error {}
+export class DownloadHttpError extends DownloadError {
+  readonly retryable: boolean;
+  constructor(
+    url: string,
+    readonly status: number,
+    retry = false,
+  ) {
+    const hint = [401, 403].includes(status)
+      ? " Check enrollment and CAUTH."
+      : "";
+    // Signed media URLs carry credentials in the query string.
+    super(`HTTP ${status} at ${new URL(url).pathname}.${hint}`);
+    this.retryable = retry || status >= 500 || status === 408 || status === 429;
+  }
+}
 export class Control {
   private lifetime = new AbortController();
   get cancellation() {
@@ -49,7 +64,12 @@ export class Control {
         return await fn(signal);
       } catch (e) {
         if (signal.aborted) continue;
-        if (e instanceof DownloadError || failures >= 4) throw e;
+        if (
+          failures >= 4 ||
+          (e instanceof DownloadError &&
+            !(e instanceof DownloadHttpError && e.retryable))
+        )
+          throw e;
         await delay(350 * 2 ** failures++, undefined, { signal }).catch(
           () => {},
         );
@@ -108,7 +128,7 @@ export async function transfer(
     const url = remote.url;
     const response = await request(trusted(url), {
       method,
-      redirect: "error",
+      redirect: "manual",
       headers: {
         "accept-encoding": "identity",
         ...(range ? { Range: range } : {}),
@@ -123,20 +143,14 @@ export async function transfer(
         });
         remote.url = await refreshing;
       }
-      throw Error("Refresh");
+      throw new DownloadHttpError(url, response.status, true);
     }
     if (
       !response.ok &&
       !(method === "HEAD" && [405, 501].includes(response.status))
     ) {
       await response.body?.cancel();
-      if (
-        response.status >= 500 ||
-        response.status === 429 ||
-        response.status === 408
-      )
-        throw Error("Retry");
-      throw new DownloadError("File unavailable (" + response.status + ").");
+      throw new DownloadHttpError(url, response.status);
     }
     return response;
   }

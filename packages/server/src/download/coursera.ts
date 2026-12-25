@@ -1,6 +1,11 @@
 import { load } from "cheerio";
 import type { CourseManifest } from "@slatedock/shared";
-import { Control, DownloadError, type Remote } from "./transfer.js";
+import {
+  Control,
+  DownloadError,
+  DownloadHttpError,
+  type Remote,
+} from "./transfer.js";
 
 export type Options = {
   slug: string;
@@ -19,6 +24,27 @@ export type Task = {
 type RecordData = Record<string, any>;
 const origin = "https://www.coursera.org";
 const encode = encodeURIComponent;
+const courseFields = [
+  "brandingImage",
+  "certificatePurchaseEnabledAt",
+  "partners.v1(squareLogo,rectangularLogo)",
+  "instructors.v1(fullName)",
+  "overridePartnerLogos",
+  "sessionsEnabledAt",
+  "domainTypes",
+  "premiumExperienceVariant",
+  "isRestrictedMembership",
+].join(",");
+const materialFields = [
+  "moduleIds",
+  "onDemandCourseMaterialModules.v1(name,slug,description,timeCommitment,lessonIds,optional,learningObjectives)",
+  "onDemandCourseMaterialLessons.v1(name,slug,timeCommitment,elementIds,optional,trackId)",
+  "onDemandCourseMaterialPassableItemGroups.v1(requiredPassedCount,passableItemGroupChoiceIds,trackId)",
+  "onDemandCourseMaterialPassableItemGroupChoices.v1(name,description,itemIds)",
+  "onDemandCourseMaterialPassableLessonElements.v1(gradingWeight,isRequiredForPassing)",
+  "onDemandCourseMaterialItems.v2(name,slug,timeCommitment,contentSummary,isLocked,lockableByItem,itemLockedReasonCode,trackId,lockedStatus,itemLockSummary)",
+  "onDemandCourseMaterialTracks.v1(passablesCount)",
+].join(",");
 export function slugFrom(value: string) {
   const url = new URL(value);
   const slug = /^\/learn\/([a-z0-9][a-z0-9-]{0,149})(?:\/|$)/.exec(
@@ -119,6 +145,34 @@ function children(
     .map((id) => (typeof id === "object" ? id : all.find((x) => x.id === id)))
     .filter(Boolean) as RecordData[];
 }
+function lessonItems(lesson: RecordData, data: RecordData) {
+  const items = linked(data, "onDemandCourseMaterialItems.v2");
+  if (!Array.isArray(lesson.elementIds))
+    return children(lesson, "item", items, "lessonId");
+  const groups = linked(data, "onDemandCourseMaterialPassableItemGroups.v1");
+  const choices = linked(
+    data,
+    "onDemandCourseMaterialPassableItemGroupChoices.v1",
+  );
+  const ids = new Set<string>();
+  for (const element of lesson.elementIds) {
+    const ref = element?.definition ?? element;
+    const id = ref?.itemId ?? ref?.passableItemGroupId ?? ref?.id ?? ref;
+    const group = groups.find((g) => g.id === id);
+    if (!group) {
+      ids.add(id);
+      continue;
+    }
+    for (const choice of children(
+      group,
+      "passableItemGroupChoice",
+      choices,
+      "passableItemGroupId",
+    ))
+      for (const itemId of choice.itemIds ?? []) ids.add(itemId);
+  }
+  return children({ itemIds: [...ids] }, "item", items, "lessonId");
+}
 function entry(v: RecordData, index: number) {
   return {
     id: String(v.id),
@@ -144,27 +198,25 @@ export class Coursera {
     path: string,
     params: Record<string, string> = {},
   ): Promise<RecordData> {
+    // Match Coursera's field selectors and comma-separated asset IDs verbatim.
+    const query = new URLSearchParams(params)
+      .toString()
+      .replaceAll("%28", "(")
+      .replaceAll("%29", ")")
+      .replace(/^ids=[^&]*/, (ids) => ids.replaceAll("%2C", ","));
+    const url = origin + "/api/" + path + "?" + query;
     return this.control.retry(async (signal) => {
-      const response = await this.request(
-        origin + "/api/" + path + "?" + new URLSearchParams(params),
-        {
-          redirect: "error",
-          signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
-          headers: {
-            Cookie: "CAUTH=" + this.cookie,
-            Accept: "application/json",
-          },
+      const response = await this.request(url, {
+        redirect: "manual",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+        headers: {
+          Cookie: "CAUTH=" + this.cookie,
+          Accept: "application/json",
         },
-      );
+      });
       if (!response.ok) {
         await response.body?.cancel();
-        if (response.status >= 500 || [408, 429].includes(response.status))
-          throw Error();
-        throw new DownloadError(
-          [401, 403].includes(response.status)
-            ? "Session expired or access denied. Check enrollment and CAUTH."
-            : "Course API returned " + response.status + ".",
-        );
+        throw new DownloadHttpError(url, response.status);
       }
       return response.json();
     });
@@ -174,7 +226,7 @@ export class Coursera {
       return await this.api(path, params);
     } catch (e) {
       await this.control.ready();
-      if (e instanceof DownloadError && e.message.includes("404")) return {};
+      if (e instanceof DownloadHttpError && e.status === 404) return {};
       throw e;
     }
   }
@@ -214,30 +266,34 @@ export class Coursera {
   }
   async crawl(options: Options, report: (name: string) => void) {
     const { slug, resolution, subtitleLangs } = options;
-    const data = await this.api("onDemandCourseMaterials.v2/", {
+    const metadata = await this.api("onDemandCourses.v1", {
       q: "slug",
       slug,
-      includes: "modules,lessons,items",
-      fields:
-        "moduleIds,courseId,name,slug,onDemandCourseMaterialModules.v1(name,slug,lessonIds),onDemandCourseMaterialLessons.v1(name,slug,itemIds),onDemandCourseMaterialItems.v2(name,slug,contentSummary,isLocked,lockStatus)",
+      includes: "instructorIds,partnerIds,_links",
+      fields: courseFields,
     });
-    const course = data.elements?.[0];
-    if (!course)
+    const meta = metadata.elements?.[0];
+    if (!meta?.id)
       throw new DownloadError(
         "Course not found. Check the course URL and enrollment.",
       );
-    const id = String(course.courseId ?? course.id);
-    const meta = course.name
-      ? course
-      : (await this.api("courses.v1/" + encode(id), { fields: "name,slug" }))
-          .elements?.[0];
+    const id = String(meta.id);
+    const data = await this.api("onDemandCourseMaterials.v2/", {
+      q: "slug",
+      slug,
+      includes:
+        "modules,lessons,passableItemGroups,passableItemGroupChoices,passableLessonElements,items,tracks,gradePolicy",
+      fields: materialFields,
+      showLockedItems: "true",
+    });
     const refs = await this.optional("onDemandReferences.v1/", {
       courseId: id,
       q: "courseListed",
       fields: "name,shortId,slug,content",
       includes: "assets",
     });
-    const url = origin + "/learn/" + slug;
+    const canonicalSlug = String(meta.slug ?? slug);
+    const url = origin + "/learn/" + encode(canonicalSlug);
     const stats = {
       modules: 0,
       lessons: 0,
@@ -254,8 +310,8 @@ export class Coursera {
     const manifest: CourseManifest = {
       course: {
         id,
-        slug,
-        name: String(meta?.name ?? slug),
+        slug: canonicalSlug,
+        name: String(meta.name ?? canonicalSlug),
         url,
         downloadedAt: "",
         references: array(refs.elements),
@@ -267,7 +323,7 @@ export class Coursera {
     };
     const files: Task[] = [];
     const modules = children(
-      course,
+      { id, moduleIds: data.elements?.[0]?.moduleIds },
       "module",
       linked(data, "onDemandCourseMaterialModules.v1"),
       "courseId",
@@ -293,12 +349,7 @@ export class Coursera {
         mod.lessons.push(lesson);
         stats.lessons++;
         let index = 0;
-        for (const i of children(
-          l,
-          "item",
-          linked(data, "onDemandCourseMaterialItems.v2"),
-          "lessonId",
-        )) {
+        for (const i of lessonItems(l, data)) {
           await this.control.ready();
           const info = entry(i, ++index);
           const summary = i.contentSummary ?? {};
@@ -325,11 +376,14 @@ export class Coursera {
               url: video || reading ? link : url,
             });
           if (
-            [m, l, i, summary, summary.definition].some(
+            [m, l, i, i.itemLockSummary, summary, summary.definition].some(
               (x) =>
                 x &&
                 (x.isLocked === true ||
                   x.isLocked === "LOCKED_FULLY" ||
+                  x.lockedStatus === "LOCKED_FULLY" ||
+                  x.lockedStatus?.typeName === "LOCKED_FULLY" ||
+                  x.itemLockedReasonCode === "LOCKED_FULLY" ||
                   x.lockStatus === "LOCKED_FULLY" ||
                   x.lockStatus?.typeName === "LOCKED_FULLY" ||
                   x.lockingStatus === "LOCKED_FULLY" ||

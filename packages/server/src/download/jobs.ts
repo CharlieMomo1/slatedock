@@ -321,6 +321,7 @@ export class Job {
       } catch {
         s.message = "Saved. Rescan the library to refresh search.";
       }
+      s.slug = manifest.course.slug;
       s.status = "completed";
     } catch (e) {
       if (!this.control.canceled) {

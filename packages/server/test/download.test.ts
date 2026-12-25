@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { buildApp } from "../src/app.js";
 import { LocalProvider } from "../src/local.js";
 import { openDatabase } from "../src/db.js";
-import { auth, slugFrom } from "../src/download/coursera.js";
+import { auth, Coursera, slugFrom } from "../src/download/coursera.js";
 import { Control, transfer } from "../src/download/transfer.js";
 import { manifestSchema } from "@slatedock/shared";
 
@@ -89,7 +89,7 @@ const items = ["lecture", "supplement", "quiz", "lecture", "gradedLti"].map(
     id: "item" + i,
     name: "Item " + i,
     contentSummary: { typeName },
-    lockStatus: i === 3 ? "LOCKED_FULLY" : "",
+    lockedStatus: i === 3 ? "LOCKED_FULLY" : "",
   }),
 );
 function mock(requests: string[]): typeof fetch {
@@ -108,15 +108,30 @@ function mock(requests: string[]): typeof fetch {
       });
     }
     assert.equal(cookie, "CAUTH=" + secret);
-    assert.equal(init?.redirect, "error");
+    assert.equal(init?.redirect, "manual");
     const path = target.pathname;
+    if (path === "/api/onDemandCourses.v1")
+      return json({
+        elements: [
+          { id: "course", name: "Test", slug: target.searchParams.get("slug") },
+        ],
+      });
     if (path.includes("CourseMaterials"))
       return json({
-        elements: [{ id: "course", name: "Test", moduleIds: ["m"] }],
+        elements: [{ id: "materials", moduleIds: ["m"] }],
         linked: {
-          "onDemandCourseMaterialModules.v1": [{ id: "m", lessonIds: ["l"] }],
+          "onDemandCourseMaterialModules.v1": [
+            { id: "m", lessonIds: ["l", "l2"] },
+          ],
           "onDemandCourseMaterialLessons.v1": [
-            { id: "l", itemIds: items.map((i) => i.id) },
+            { id: "l2", elementIds: ["item1", "item3", "item4"] },
+            { id: "l", elementIds: ["item0", "group"] },
+          ],
+          "onDemandCourseMaterialPassableItemGroups.v1": [
+            { id: "group", passableItemGroupChoiceIds: ["choice"] },
+          ],
+          "onDemandCourseMaterialPassableItemGroupChoices.v1": [
+            { id: "choice", itemIds: ["item2"] },
           ],
           "onDemandCourseMaterialItems.v2": items,
         },
@@ -142,7 +157,7 @@ function mock(requests: string[]): typeof fetch {
         linked: {
           "openCourseAssets.v1": [
             { id: "a", definition: { assetId: "file", name: "Guide" } },
-            { id: "b", definition: {} },
+            { id: "b", definition: { assetId: "missing" } },
           ],
         },
       });
@@ -161,6 +176,90 @@ function mock(requests: string[]): typeof fetch {
     throw Error("Unexpected route");
   };
 }
+test("cs-598-fdc crawl uses the seven exact REST URLs and linked lesson order", async () => {
+  const urls: string[] = [];
+  const serve = mock([]);
+  const crawler = new Coursera(secret, new Control(), async (url, init) => {
+    urls.push(String(url));
+    return serve(url, init);
+  });
+  const { manifest } = await crawler.crawl(
+    {
+      slug: "cs-598-fdc",
+      resolution: 720,
+      subtitleLangs: ["en"],
+      segments: 4,
+      concurrency: 2,
+      destinationSourceId: "local",
+    },
+    () => {},
+  );
+  assert.deepEqual(urls, [
+    "https://www.coursera.org/api/onDemandCourses.v1?q=slug&slug=cs-598-fdc&includes=instructorIds%2CpartnerIds%2C_links&fields=brandingImage%2CcertificatePurchaseEnabledAt%2Cpartners.v1(squareLogo%2CrectangularLogo)%2Cinstructors.v1(fullName)%2CoverridePartnerLogos%2CsessionsEnabledAt%2CdomainTypes%2CpremiumExperienceVariant%2CisRestrictedMembership",
+    "https://www.coursera.org/api/onDemandCourseMaterials.v2/?q=slug&slug=cs-598-fdc&includes=modules%2Clessons%2CpassableItemGroups%2CpassableItemGroupChoices%2CpassableLessonElements%2Citems%2Ctracks%2CgradePolicy&fields=moduleIds%2ConDemandCourseMaterialModules.v1(name%2Cslug%2Cdescription%2CtimeCommitment%2ClessonIds%2Coptional%2ClearningObjectives)%2ConDemandCourseMaterialLessons.v1(name%2Cslug%2CtimeCommitment%2CelementIds%2Coptional%2CtrackId)%2ConDemandCourseMaterialPassableItemGroups.v1(requiredPassedCount%2CpassableItemGroupChoiceIds%2CtrackId)%2ConDemandCourseMaterialPassableItemGroupChoices.v1(name%2Cdescription%2CitemIds)%2ConDemandCourseMaterialPassableLessonElements.v1(gradingWeight%2CisRequiredForPassing)%2ConDemandCourseMaterialItems.v2(name%2Cslug%2CtimeCommitment%2CcontentSummary%2CisLocked%2ClockableByItem%2CitemLockedReasonCode%2CtrackId%2ClockedStatus%2CitemLockSummary)%2ConDemandCourseMaterialTracks.v1(passablesCount)&showLockedItems=true",
+    "https://www.coursera.org/api/onDemandReferences.v1/?courseId=course&q=courseListed&fields=name%2CshortId%2Cslug%2Ccontent&includes=assets",
+    "https://www.coursera.org/api/onDemandLectureVideos.v1/course~item0?includes=video&fields=onDemandVideos.v1(sources%2Csubtitles%2CsubtitlesVtt%2CsubtitlesTxt)",
+    "https://www.coursera.org/api/onDemandLectureAssets.v1/course~item0/?includes=openCourseAssets",
+    "https://www.coursera.org/api/assets.v1?ids=file,missing&fields=audioSourceUrls%2C+videoSourceUrls%2C+videoThumbnailUrls%2C+fileExtension%2C+tags",
+    "https://www.coursera.org/api/onDemandSupplements.v1/course~item1?includes=asset&fields=openCourseAssets.v1(typeName)%2CopenCourseAssets.v1(definition)",
+  ]);
+  assert.equal(manifest.course.id, "course");
+  assert.equal(manifest.course.name, "Test");
+  assert.equal(manifest.course.slug, "cs-598-fdc");
+  assert.deepEqual(
+    manifest.modules[0].lessons.map((l) => l.items.map((i) => i.id)),
+    [["item0"], ["item1"]],
+  );
+  assert.equal(
+    manifest.notDownloadedItems.find((i) => i.name === "Item 3")?.reason,
+    "LOCKED_FULLY",
+  );
+});
+
+test("failed crawl reports HTTP status and path through SSE without leaking credentials", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "crawl-error-"));
+  const serve = mock([]);
+  const app = await buildApp(
+    [new LocalProvider("local", [root])],
+    openDatabase(":memory:"),
+    async (url, init) =>
+      String(url).includes("CourseMaterials")
+        ? new Response(secret, { status: 403 })
+        : serve(url, init),
+  );
+  t.after(async () => {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const start = await app.inject({
+    method: "POST",
+    url: "/api/downloads",
+    payload,
+  });
+  const events = await app.inject(
+    "/api/downloads/" + start.json().jobId + "/events",
+  );
+  assert.match(events.body, /"status":"failed"/);
+  assert.ok(
+    events.body.includes("HTTP 403 at /api/onDemandCourseMaterials.v2/"),
+  );
+  assert.ok(!events.body.includes(secret));
+});
+
+test("file errors omit the signed query string", async () => {
+  await assert.rejects(
+    transfer(
+      { url: cdn + "media/clip.mp4?token=" + secret, refresh: async () => "" },
+      "unused",
+      new Control(),
+      1,
+      () => {},
+      async () => new Response(null, { status: 404 }),
+    ),
+    { message: "HTTP 404 at /media/clip.mp4." },
+  );
+});
+
 test("job SSE, pause and resume, archive, rescan and secret isolation", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "coursera-"));
   const calls: string[] = [];
