@@ -774,6 +774,30 @@ video {
 .cloud p {
   font-size: 14px;
 }
+.cloud .driveGuide {
+  font-size: 14px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--blue);
+  background: var(--surface);
+}
+.cloud .driveGuide summary {
+  margin: 0;
+}
+.driveGuide ol {
+  list-style: decimal;
+  padding-left: 20px;
+}
+.driveGuide li {
+  margin-top: 10px;
+}
+.driveGuide li::marker {
+  color: var(--blue);
+  font-weight: 600;
+}
+.cloud .driveGuide code {
+  margin: 4px 0 0;
+  user-select: all;
+}
 .cloud fieldset {
   min-width: 0;
 }

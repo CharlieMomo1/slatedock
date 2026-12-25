@@ -265,29 +265,51 @@ for (const scenario of [
   });
 }
 
-test("Google sign-in uses the built-in desktop client without configuration", async (t) => {
-  const previous = process.env.SLATEDOCK_GOOGLE_CLIENT_ID;
-  delete process.env.SLATEDOCK_GOOGLE_CLIENT_ID;
-  t.after(() => {
-    if (previous !== undefined)
-      process.env.SLATEDOCK_GOOGLE_CLIENT_ID = previous;
-  });
-  const app = await buildApp([]);
-  t.after(() => app.close());
-  assert.equal(
-    (await app.inject("/api/cloud/redirect")).json().defaults.gdrive,
-    true,
-  );
-  const response = await app.inject({
-    method: "POST",
-    url: "/api/cloud/oauth",
-    payload: { type: "gdrive", clientId: "" },
-  });
-  assert.equal(response.statusCode, 200);
-  assert.equal(
-    new URL(response.json().url).searchParams.get("client_id"),
-    "567273766156-10m525h64rlnq2rr91hl4v96mjlgroe8.apps.googleusercontent.com",
-  );
+test("Google sign-in requires a client ID paired with a secret or a server proxy", async (t) => {
+  for (const key of [
+    "SLATEDOCK_GOOGLE_CLIENT_ID",
+    "SLATEDOCK_GOOGLE_CLIENT_SECRET",
+    "SLATEDOCK_GOOGLE_TOKEN_PROXY_URL",
+  ]) {
+    const previous = process.env[key];
+    delete process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  async function check(configured: boolean) {
+    const app = await buildApp([]);
+    t.after(() => app.close());
+    assert.equal(
+      (await app.inject("/api/cloud/redirect")).json().defaults.gdrive,
+      configured,
+    );
+    const start = (clientId = "", clientSecret = "") =>
+      app.inject({
+        method: "POST",
+        url: "/api/cloud/oauth",
+        payload: { type: "gdrive", clientId, clientSecret },
+      });
+    const response = await start();
+    assert.equal(response.statusCode, configured ? 200 : 400);
+    if (configured)
+      assert.equal(
+        new URL(response.json().url).searchParams.get("client_id"),
+        "desktop",
+      );
+    assert.equal((await start("custom", " ")).statusCode, 400);
+    assert.equal((await start("custom", "private")).statusCode, 200);
+  }
+  await check(false);
+  process.env.SLATEDOCK_GOOGLE_CLIENT_SECRET = "private";
+  await check(false);
+  process.env.SLATEDOCK_GOOGLE_CLIENT_ID = "desktop";
+  await check(true);
+  delete process.env.SLATEDOCK_GOOGLE_CLIENT_SECRET;
+  await check(false);
+  process.env.SLATEDOCK_GOOGLE_TOKEN_PROXY_URL = "https://example.com/token";
+  await check(true);
 });
 
 test("OAuth failures report provider details as plain text and safe server warnings", async (t) => {
@@ -400,7 +422,12 @@ test("configured desktop clients use PKCE, scoped access and the OneDrive app fo
           assert.equal(params.get("client_secret"), "desktop-private");
           grants.push(params.get("grant_type")!);
         } else {
-          assert.equal(params.has("client_secret"), false);
+          assert.equal(
+            params.get("client_secret"),
+            params.get("client_id") === "google-override"
+              ? "custom-private"
+              : null,
+          );
           assert.equal(
             new URL(String(url)).hostname,
             params.get("client_id")?.startsWith("ms-")
@@ -478,7 +505,11 @@ test("configured desktop clients use PKCE, scoped access and the OneDrive app fo
     );
     const override = type === "gdrive" ? "google-override" : "ms-override";
     const custom = (
-      await post("/api/cloud/oauth", { type, clientId: override })
+      await post("/api/cloud/oauth", {
+        type,
+        clientId: override,
+        clientSecret: type === "gdrive" ? "custom-private" : undefined,
+      })
     ).json();
     assert.equal(new URL(custom.url).searchParams.get("client_id"), override);
     challenge = new URL(custom.url).searchParams.get("code_challenge")!;
@@ -827,6 +858,7 @@ test("OAuth callback consumes state once, stores refresh token privately and exc
   const input = {
     type: "gdrive",
     clientId: "test",
+    clientSecret: "test-private",
     name: "Drive",
     writable: false,
   };

@@ -24,10 +24,12 @@ const enc = encodeURIComponent;
 const json = { "Content-Type": "application/json" };
 const folder = (e: Entry) => !!e.folder || e.mimeType === folderMime;
 export function googleClientId() {
-  return (
-    process.env.SLATEDOCK_GOOGLE_CLIENT_ID?.trim() ||
-    "567273766156-10m525h64rlnq2rr91hl4v96mjlgroe8.apps.googleusercontent.com"
-  );
+  // A configured proxy may supply the secret during token exchange.
+  if (
+    process.env.SLATEDOCK_GOOGLE_CLIENT_SECRET?.trim() ||
+    process.env.SLATEDOCK_GOOGLE_TOKEN_PROXY_URL?.trim()
+  )
+    return process.env.SLATEDOCK_GOOGLE_CLIENT_ID?.trim();
 }
 
 // Only these deliberately limited messages may reach the callback page or logs.

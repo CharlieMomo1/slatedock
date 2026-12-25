@@ -140,6 +140,80 @@ export function SyncCourse({
     </>
   );
 }
+function GoogleDriveGuide() {
+  return (
+    <>
+      <p>
+        Want zero OAuth setup? Install{" "}
+        <a
+          href="https://www.google.com/drive/download/"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Google Drive for Desktop
+        </a>{" "}
+        and add your synced Drive folder under Local folders instead.
+      </p>
+      <details className="driveGuide">
+        <summary>
+          How to get a free Google Drive Client ID &amp; Secret — 2 min
+        </summary>
+        <ol>
+          <li>
+            Open{" "}
+            <a
+              href="https://console.cloud.google.com"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Google Cloud Console
+            </a>
+            . Choose <b>New project</b>, name it Slatedock and select it. No
+            billing is needed for this setup.
+          </li>
+          <li>
+            Go to <b>APIs &amp; Services → Library → </b>
+            <a
+              href="https://console.cloud.google.com/apis/library/drive.googleapis.com"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Google Drive API
+            </a>{" "}
+            and click <b>Enable</b>.
+          </li>
+          <li>
+            Open{" "}
+            <a
+              href="https://console.cloud.google.com/auth/overview"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Google Auth Platform → Overview
+            </a>
+            . Choose <b>Get started</b>, enter your app name and email, and
+            select <b>External</b>. Add your Google account under{" "}
+            <b>Audience → Test users</b>. In <b>Data Access</b>, add and save
+            the scope <code>https://www.googleapis.com/auth/drive.file</code>
+          </li>
+          <li>
+            Go to{" "}
+            <a
+              href="https://console.cloud.google.com/auth/clients"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Clients
+            </a>{" "}
+            → <b>Create client → Desktop app</b>. Click <b>Create</b>. Copy the
+            Client ID and Client Secret into the fields below, or download the
+            JSON and copy both values from it. Keep them private.
+          </li>
+        </ol>
+      </details>
+    </>
+  );
+}
 export function CloudForm() {
   const redirect = useData<{ url: string; defaults: Record<string, boolean> }>(
     "/api/cloud/redirect",
@@ -158,6 +232,11 @@ export function CloudForm() {
   const [busy, setBusy] = useState(false);
   const drive = type === "gdrive" || type === "onedrive";
   const configured = redirect.data?.defaults[type];
+  const [hasId, setHasId] = useState(false);
+  const [hasSecret, setHasSecret] = useState(false);
+  const google = type === "gdrive";
+  const needsCustom = !configured || !writable || hasId || hasSecret;
+  const ready = !needsCustom || (hasId && (!google || hasSecret));
   useEffect(() => {
     if (!connection || status !== "waiting") return;
     let live = true;
@@ -209,6 +288,7 @@ export function CloudForm() {
   }
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (drive && !ready) return;
     const command =
       (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") ||
       (drive ? "oauth" : "test");
@@ -280,7 +360,12 @@ export function CloudForm() {
           placeholder={placeholder}
           type={secret ? "password" : "text"}
           autoComplete="off"
-          onChange={name.startsWith("client") ? reset : () => show("")}
+          onChange={(e) => {
+            if (name === "clientId") setHasId(!!e.target.value.trim());
+            if (name === "clientSecret") setHasSecret(!!e.target.value.trim());
+            if (name.startsWith("client")) reset();
+            else show("");
+          }}
         />
       </label>
     );
@@ -297,6 +382,8 @@ export function CloudForm() {
           value={type}
           onChange={(e) => {
             reset();
+            setHasId(false);
+            setHasSecret(false);
             allow(["gdrive", "onedrive"].includes(e.target.value));
             change(e.target.value);
           }}
@@ -336,32 +423,43 @@ export function CloudForm() {
           )}
           {drive ? (
             <>
-              <details key={String(configured)} open={configured === false}>
+              <details open={configured === false || redirect.error}>
                 <summary>Advanced options</summary>
-                {field("name", "Library name", labels[type])}
-                {field(
-                  "root",
-                  type === "gdrive"
-                    ? "Parent folder ID"
-                    : writable
-                      ? "App subfolder"
-                      : "Folder path",
-                  type === "gdrive" ? "Drive root" : "Optional",
+                {google ? (
+                  <GoogleDriveGuide />
+                ) : (
+                  <>
+                    <p>Register this redirect URI in your OAuth app.</p>
+                    <code>{redirect.data?.url ?? "Loading…"}</code>
+                  </>
                 )}
-                <p>Register this redirect URI in your OAuth app.</p>
-                <code>{redirect.data?.url ?? "Loading…"}</code>
                 {field(
                   "clientId",
                   "Custom OAuth Client ID",
                   configured ? "Use configured desktop client" : "Required",
                   false,
-                  configured === false || !writable,
+                  needsCustom,
                 )}
                 {field(
                   "clientSecret",
                   "Custom OAuth Client Secret",
-                  "Optional for public clients",
+                  google
+                    ? needsCustom
+                      ? "Required"
+                      : "Use configured desktop client"
+                    : "Optional for public clients",
                   true,
+                  google && needsCustom,
+                )}
+                {field("name", "Library name", labels[type])}
+                {field(
+                  "root",
+                  google
+                    ? "Parent folder ID"
+                    : writable
+                      ? "App subfolder"
+                      : "Folder path",
+                  google ? "Drive root" : "Optional",
                 )}
                 <label>
                   Access
@@ -389,7 +487,7 @@ export function CloudForm() {
               <button
                 value="oauth"
                 className="primary signIn"
-                disabled={configured === undefined && !redirect.error}
+                disabled={!ready}
               >
                 <ShieldCheck />
                 {status === "connected"

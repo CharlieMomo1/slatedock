@@ -127,14 +127,20 @@ export async function cloudSettings(
       return reply.code(400).send();
     const custom = typeof c.clientId === "string" ? c.clientId.trim() : "";
     const clientId = custom || defaults[c.type];
+    const secret =
+      typeof c.clientSecret === "string" ? c.clientSecret.trim() : "";
     const writable = c.writable !== false;
-    if (!clientId || (!custom && (!writable || c.clientSecret)))
+    if (
+      !clientId ||
+      (!custom && (!writable || secret)) ||
+      (c.type === "gdrive" && custom && !secret)
+    )
       return reply.code(400).send();
     const config: Config = {
       type: c.type,
       clientId,
       defaultGoogleClient: c.type === "gdrive" && !custom,
-      clientSecret: custom ? c.clientSecret : undefined,
+      clientSecret: custom ? secret : undefined,
       appFolder: c.type === "onedrive" && writable,
       name: "",
       root: "",

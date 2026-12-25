@@ -116,7 +116,6 @@ function Sources() {
       <h2>Storage settings</h2>
       <CloudForm />
       <h3>Connected libraries</h3>
-      <p>Add a library or a folder containing course.json.</p>
       {data?.map((s) => (
         <div className="row" key={s.id}>
           {s.name
@@ -150,6 +149,8 @@ function Sources() {
           )}
         </div>
       ))}
+      <h3>Local folders</h3>
+      <p>Add a library or a folder containing course.json.</p>
       <form
         onSubmit={(e) => {
           e.preventDefault();
