@@ -8,8 +8,24 @@ test("native pickers use fixed commands and preserve Unicode and spaces", async 
     await pickFolder("win32", async (command, args) => {
       assert.equal(command, "powershell.exe");
       assert.ok(args.includes("-STA"));
-      assert.match(args.at(-1)!, /ShowDialog\(\$owner\)/);
-      assert.match(args.at(-1)!, /TopMost = \$true/);
+      assert.equal(args.at(-2), "-EncodedCommand");
+      const script = Buffer.from(args.at(-1)!, "base64").toString("utf16le");
+      assert.match(script, /TopMost = \$true/);
+      assert.match(script, /DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7/);
+      assert.match(script, /D57C7288-D4AD-4768-BE02-9D969532D960/);
+      assert.match(
+        script,
+        /FOS_PICKFOLDERS \| FOS_FORCEFILESYSTEM \| FOS_PATHMUSTEXIST/,
+      );
+      assert.match(
+        script,
+        /if \(hr == Cancelled\) return null;\s+Marshal.ThrowExceptionForHR/,
+      );
+      assert.match(script, /GetDisplayName\(SIGDN_FILESYSPATH, out path\)/);
+      assert.match(
+        script,
+        /Choose\(\$owner.Handle\)\s+} catch \{\s+\$dialog = \[System.Windows.Forms.FolderBrowserDialog\]/,
+      );
       return "D:\\Études 2026";
     }),
     "D:\\Études 2026",
