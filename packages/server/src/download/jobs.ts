@@ -108,6 +108,7 @@ export class Job {
   readonly control = new Control();
   readonly state: DownloadStatus;
   readonly client: Coursera;
+  readonly discoveries = new Set<() => void>();
   private started = 0;
   private elapsed = 0;
   private bytes = 0;
@@ -204,7 +205,12 @@ export class Job {
         );
       const { manifest, files } = await this.client.crawl(
         this.options,
-        (name) => (s.current = name),
+        (name, totalFiles) => {
+          s.current = name;
+          if (s.total === totalFiles) return;
+          s.total = totalFiles;
+          for (const notify of this.discoveries) notify();
+        },
       );
       await this.control.ready();
       stage = await mkdtemp(join(base, ".slatedock-"));
@@ -418,13 +424,21 @@ export function registerDownloads(
         "Cache-Control": "no-store",
         "X-Accel-Buffering": "no",
       });
-      while (!stream.destroyed) {
-        if (!stream.writableNeedDrain)
+      const send = () => {
+        if (!stream.destroyed && !stream.writableNeedDrain)
           stream.write("data: " + JSON.stringify(current.snapshot()) + "\n\n");
-        if (!current.active && current.state.status !== "saving") break;
-        await wait(350);
+      };
+      current.discoveries.add(send);
+      try {
+        while (!stream.destroyed) {
+          send();
+          if (!current.active && current.state.status !== "saving") break;
+          await wait(350);
+        }
+      } finally {
+        current.discoveries.delete(send);
+        stream.end();
       }
-      stream.end();
     });
   }
   return () => !!job?.finished;

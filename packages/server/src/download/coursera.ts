@@ -290,7 +290,10 @@ export class Coursera {
       };
     });
   }
-  async crawl(options: Options, report: (name: string) => void) {
+  async crawl(
+    options: Options,
+    report: (name: string, totalFiles: number) => void,
+  ) {
     const { slug, resolution, subtitleLangs } = options;
     const metadata = await this.api("onDemandCourses.v1", {
       q: "slug",
@@ -411,7 +414,11 @@ export class Coursera {
             skip("Unsupported activity");
             continue;
           }
-          report(info.name);
+          report(info.name, files.length);
+          const discover = (task: Task) => {
+            files.push(task);
+            report(info.name, files.length);
+          };
           const key = encode(id) + "~" + encode(info.id);
           const folder =
             [mod.folder, lesson.folder, info.folder].join("/") + "/";
@@ -454,7 +461,7 @@ export class Coursera {
               continue;
             }
             item.files.video = folder + "lecture.mp4";
-            files.push({
+            discover({
               path: item.files.video,
               remote: {
                 url: selected.url,
@@ -482,7 +489,7 @@ export class Coursera {
                 folder + language + (field === "subtitles" ? ".srt" : ".vtt");
               item.files.subtitles.push({ path, language });
               stats.subtitles++;
-              files.push({
+              discover({
                 path,
                 remote: {
                   url: subtitleUrl(source),
@@ -500,7 +507,7 @@ export class Coursera {
               const path = folder + "asset-" + n + "-" + safe(a.name);
               item.files.attachments.push({ name: a.name, path });
               stats.attachments++;
-              files.push({
+              discover({
                 path,
                 remote: {
                   url: a.url,
@@ -533,7 +540,7 @@ export class Coursera {
               continue;
             }
             item.files.readingHtml = folder + "reading.html";
-            files.push({ path: item.files.readingHtml, data: renderCml(xml) });
+            discover({ path: item.files.readingHtml, data: renderCml(xml) });
             stats.supplements++;
             stats.readings++;
           }

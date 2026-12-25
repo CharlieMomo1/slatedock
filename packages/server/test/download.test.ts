@@ -458,6 +458,49 @@ test("failed cloud jobs roll back only a folder they created", async (t) => {
   assert.ok(!changes.some((s) => s.endsWith("course.json")));
   assert.equal(changes.at(-1), "DELETE /library/test/");
 });
+test("SSE reports each discovered file while crawling, before any transfers finish", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "crawl-sse-"));
+  const serve = mock([]);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const app = await buildApp(
+    [new LocalProvider("local", [root])],
+    openDatabase(":memory:"),
+    async (url, init) => {
+      await gate;
+      return serve(url, init);
+    },
+  );
+  t.after(async () => {
+    release();
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+  const start = await app.inject({
+    method: "POST",
+    url: "/api/downloads",
+    payload,
+  });
+  const stream = await fetch(
+    origin + "/api/downloads/" + start.json().jobId + "/events",
+    { signal: AbortSignal.timeout(10000) },
+  );
+  release();
+  const events = (await stream.text())
+    .trim()
+    .split("\n\n")
+    .map((line) => JSON.parse(line.slice(6)));
+  const crawling = events.filter((e) => e.status === "crawling");
+  assert.ok(crawling.every((e) => e.completed === 0));
+  assert.deepEqual(
+    [...new Set(crawling.map((e) => e.total))],
+    [0, 1, 2, 3, 4, 5],
+  );
+  assert.equal(events.at(-1).completed, 5);
+});
 test("job SSE, pause and resume, archive, rescan and secret isolation", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "coursera-"));
   const calls: string[] = [];
