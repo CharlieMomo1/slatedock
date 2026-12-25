@@ -132,46 +132,62 @@ const safe = (v: string) =>
     .replace(/[^a-z0-9._-]/gi, "_")
     .slice(-75)
     .replace(/[.]+$/, "") || "file";
-function children(
-  parent: RecordData,
-  kind: string,
-  all: RecordData[],
-  foreign: string,
-) {
-  const ids = parent[kind + "Ids"] ?? parent[kind + "s"];
-  if (!Array.isArray(ids))
-    return all.filter((x) => !x[foreign] || x[foreign] === parent.id);
-  return ids
-    .map((id) => (typeof id === "object" ? id : all.find((x) => x.id === id)))
-    .filter(Boolean) as RecordData[];
+function lookup(rows: RecordData[]) {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return (ids: string[] = []) => ids.flatMap((id) => byId.get(id) ?? []);
 }
-function lessonItems(lesson: RecordData, data: RecordData) {
+function curriculum(data: RecordData) {
+  const modules = linked(data, "onDemandCourseMaterialModules.v1");
+  const lessons = linked(data, "onDemandCourseMaterialLessons.v1");
   const items = linked(data, "onDemandCourseMaterialItems.v2");
-  if (!Array.isArray(lesson.elementIds))
-    return children(lesson, "item", items, "lessonId");
-  const groups = linked(data, "onDemandCourseMaterialPassableItemGroups.v1");
-  const choices = linked(
-    data,
-    "onDemandCourseMaterialPassableItemGroupChoices.v1",
+  const findItems = lookup(items);
+  const findGroups = lookup(
+    linked(data, "onDemandCourseMaterialPassableItemGroups.v1"),
   );
-  const ids = new Set<string>();
-  for (const element of lesson.elementIds) {
-    const ref = element?.definition ?? element;
-    const id = ref?.itemId ?? ref?.passableItemGroupId ?? ref?.id ?? ref;
-    const group = groups.find((g) => g.id === id);
-    if (!group) {
-      ids.add(id);
-      continue;
-    }
-    for (const choice of children(
-      group,
-      "passableItemGroupChoice",
-      choices,
-      "passableItemGroupId",
-    ))
-      for (const itemId of choice.itemIds ?? []) ids.add(itemId);
-  }
-  return children({ itemIds: [...ids] }, "item", items, "lessonId");
+  const findChoices = lookup(
+    linked(data, "onDemandCourseMaterialPassableItemGroupChoices.v1"),
+  );
+  const moduleIds = data.elements?.[0]?.moduleIds;
+  return {
+    counts: {
+      modules: modules.length,
+      lessons: lessons.length,
+      items: items.length,
+      locked: items.filter((item) => item.isLocked === true).length,
+    },
+    modules: moduleIds?.length ? lookup(modules)(moduleIds) : modules,
+    lessons: lookup(lessons),
+    items(lesson: RecordData) {
+      if (lesson.itemIds?.length) return findItems(lesson.itemIds);
+      const ids = new Set<string>();
+      for (const element of lesson.elementIds ?? []) {
+        const ref = element?.definition ?? element;
+        const id = String(
+          ref?.itemId ?? ref?.passableItemGroupId ?? ref?.id ?? ref,
+        ).replace(/^item~/, "");
+        const [group] = findGroups([id]);
+        if (!group) ids.add(id);
+        else
+          for (const choice of findChoices(group.passableItemGroupChoiceIds))
+            for (const itemId of choice.itemIds ?? []) ids.add(itemId);
+      }
+      return findItems([...ids]);
+    },
+  };
+}
+function videoSources(video: RecordData) {
+  const variants: Record<string, { mp4VideoUrl?: string }> =
+    video.sources?.byResolution ?? {};
+  return Object.entries(variants)
+    .flatMap(([key, source]) => {
+      const height = Number.parseInt(key, 10);
+      const url = source?.mp4VideoUrl;
+      return Number.isFinite(height) && url ? [{ height, url }] : [];
+    })
+    .sort((a, b) => b.height - a.height);
+}
+function subtitleUrl(path: string) {
+  return path.startsWith("/") ? origin + path : path;
 }
 function entry(v: RecordData, index: number) {
   return {
@@ -210,7 +226,7 @@ export class Coursera {
         redirect: "manual",
         signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
         headers: {
-          Cookie: "CAUTH=" + this.cookie,
+          ...(this.cookie ? { Cookie: "CAUTH=" + this.cookie } : {}),
           Accept: "application/json",
         },
       });
@@ -234,8 +250,13 @@ export class Coursera {
     const data = await this.optional("onDemandLectureAssets.v1/" + key + "/", {
       includes: "openCourseAssets",
     });
-    const assets = linked(data, "openCourseAssets.v1");
-    const ids = assets.map((a) => a.definition?.assetId).filter(Boolean);
+    const assets = linked(data, "openCourseAssets.v1").filter(
+      (a) => a.typeName === "asset" || a.typeName === "url",
+    );
+    const ids = assets
+      .filter((a) => a.typeName === "asset")
+      .map((a) => a.definition?.assetId)
+      .filter(Boolean);
     const resolved = ids.length
       ? await this.optional("assets.v1", {
           ids: ids.join(","),
@@ -243,24 +264,21 @@ export class Coursera {
             "audioSourceUrls, videoSourceUrls, videoThumbnailUrls, fileExtension, tags",
         })
       : {};
-    return assets.map((a) => {
+    return assets.map((a, index) => {
       const d = a.definition ?? {};
+      const id = a.id ?? d.assetId ?? index;
+      if (a.typeName === "url")
+        return { id, name: String(d.name ?? "Attachment"), url: d.url };
       const asset = array(resolved.elements).find((x) => x.id === d.assetId);
-      const name = String(d.name ?? a.name ?? asset?.name ?? "Attachment");
-      const ext = asset?.fileExtension ?? d.extension;
+      const name = String(asset?.name ?? d.name ?? "Attachment");
+      const ext = String(asset?.fileExtension ?? "").replace(/^\./, "");
       return {
-        id: a.id,
+        id,
         name:
-          ext && !name.toLowerCase().endsWith("." + ext)
+          ext && !name.toLowerCase().endsWith("." + ext.toLowerCase())
             ? name + "." + ext
             : name,
-        url:
-          asset?.url ??
-          asset?.downloadUrl ??
-          asset?.fileUrl ??
-          asset?.sourceUrl ??
-          d.downloadUrl ??
-          d.url,
+        url: asset?.url?.url,
       };
     });
   }
@@ -278,6 +296,7 @@ export class Coursera {
         "Course not found. Check the course URL and enrollment.",
       );
     const id = String(meta.id);
+    const cookieSent = Boolean(this.cookie);
     const data = await this.api("onDemandCourseMaterials.v2/", {
       q: "slug",
       slug,
@@ -322,26 +341,14 @@ export class Coursera {
       notDownloadedItems: [],
     };
     const files: Task[] = [];
-    const modules = children(
-      { id, moduleIds: data.elements?.[0]?.moduleIds },
-      "module",
-      linked(data, "onDemandCourseMaterialModules.v1"),
-      "courseId",
-    );
-    if (!modules.length)
-      throw new DownloadError("No curriculum found. Check course access.");
-    for (const m of modules) {
+    const tree = curriculum(data);
+    for (const m of tree.modules) {
       const mod: CourseManifest["modules"][number] = {
         ...entry(m, ++stats.modules),
         lessons: [],
       };
       manifest.modules.push(mod);
-      for (const l of children(
-        m,
-        "lesson",
-        linked(data, "onDemandCourseMaterialLessons.v1"),
-        "moduleId",
-      )) {
+      for (const l of tree.lessons(m.lessonIds)) {
         const lesson: (typeof mod.lessons)[number] = {
           ...entry(l, mod.lessons.length + 1),
           items: [],
@@ -349,13 +356,11 @@ export class Coursera {
         mod.lessons.push(lesson);
         stats.lessons++;
         let index = 0;
-        for (const i of lessonItems(l, data)) {
+        for (const i of tree.items(l)) {
           await this.control.ready();
           const info = entry(i, ++index);
           const summary = i.contentSummary ?? {};
-          const kind = String(
-            summary.typeName ?? i.typeName ?? i.type ?? "unknown",
-          );
+          const kind = String(summary.typeName ?? "unknown");
           const video = kind.toLowerCase() === "lecture",
             reading = kind.toLowerCase() === "supplement";
           const link =
@@ -433,17 +438,9 @@ export class Coursera {
                 "onDemandVideos.v1",
               )[0] ?? {};
             const v = await details();
-            const choices = (v: RecordData) =>
-              array(v.sources)
-                .map((s) => ({
-                  height: parseInt(s.resolution ?? s.height),
-                  url: s.sources?.["video/mp4"] ?? s["video/mp4"] ?? s.mp4,
-                }))
-                .filter((s) => s.url)
-                .sort((a, b) => b.height - a.height);
-            const variants = choices(v);
+            const variants = videoSources(v);
             const selected =
-              variants.find((s) => s.height <= resolution) ?? variants.at(-1);
+              variants.find((s) => s.height === resolution) ?? variants[0];
             if (!selected) {
               skip("No accessible MP4");
               continue;
@@ -453,10 +450,16 @@ export class Coursera {
               path: item.files.video,
               remote: {
                 url: selected.url,
-                refresh: async () =>
-                  choices(await details()).find(
+                refresh: async () => {
+                  const fresh = videoSources(await details()).find(
                     (s) => s.height === selected.height,
-                  )?.url,
+                  );
+                  if (!fresh)
+                    throw new DownloadError(
+                      "Selected MP4 is no longer available.",
+                    );
+                  return fresh.url;
+                },
               },
             });
             stats.lectures++;
@@ -474,8 +477,9 @@ export class Coursera {
               files.push({
                 path,
                 remote: {
-                  url: source,
-                  refresh: async () => (await details())[field]?.[language],
+                  url: subtitleUrl(source),
+                  refresh: async () =>
+                    subtitleUrl((await details())[field][language]),
                 },
               });
             }
@@ -513,17 +517,10 @@ export class Coursera {
                   "openCourseAssets.v1(typeName),openCourseAssets.v1(definition)",
               },
             );
-            const d =
-              linked(supplement, "openCourseAssets.v1")[0]?.definition ??
-              supplement.elements?.[0];
-            const xml =
-              d?.value?.xml ??
-              d?.content?.definition?.value ??
-              d?.definition?.value ??
-              d?.value ??
-              d?.content ??
-              d?.xml;
-            if (typeof xml !== "string") {
+            const xml = linked(supplement, "openCourseAssets.v1").find(
+              (a) => a.typeName === "cml",
+            )?.definition?.value;
+            if (typeof xml !== "string" || !xml.trim()) {
               skip("Reading unavailable");
               continue;
             }
@@ -535,6 +532,12 @@ export class Coursera {
           lesson.items.push(item);
         }
       }
+    }
+    if (!files.length) {
+      const { modules, lessons, items, locked } = tree.counts;
+      throw new DownloadError(
+        `No downloadable files found. Raw modules=${modules}, lessons=${lessons}, items=${items}, locked items=${locked}, auth cookie sent=${cookieSent ? "yes" : "no"}. Check enrollment and session access.`,
+      );
     }
     return { manifest, files };
   }

@@ -89,7 +89,7 @@ const items = ["lecture", "supplement", "quiz", "lecture", "gradedLti"].map(
     id: "item" + i,
     name: "Item " + i,
     contentSummary: { typeName },
-    lockedStatus: i === 3 ? "LOCKED_FULLY" : "",
+    isLocked: i === 3,
   }),
 );
 function mock(requests: string[]): typeof fetch {
@@ -97,7 +97,10 @@ function mock(requests: string[]): typeof fetch {
     const target = new URL(String(url));
     requests.push(target.pathname);
     const cookie = new Headers(init?.headers).get("cookie");
-    if (target.origin !== "https://www.coursera.org") {
+    if (
+      target.origin !== "https://www.coursera.org" ||
+      target.pathname === "/english"
+    ) {
       assert.equal(cookie, null);
       const data =
         target.pathname === "/english"
@@ -124,14 +127,16 @@ function mock(requests: string[]): typeof fetch {
             { id: "m", lessonIds: ["l", "l2"] },
           ],
           "onDemandCourseMaterialLessons.v1": [
-            { id: "l2", elementIds: ["item1", "item3", "item4"] },
-            { id: "l", elementIds: ["item0", "group"] },
-          ],
-          "onDemandCourseMaterialPassableItemGroups.v1": [
-            { id: "group", passableItemGroupChoiceIds: ["choice"] },
-          ],
-          "onDemandCourseMaterialPassableItemGroupChoices.v1": [
-            { id: "choice", itemIds: ["item2"] },
+            {
+              id: "l2",
+              itemIds: [],
+              elementIds: ["item~item1", "item~item3", "item4"],
+            },
+            {
+              id: "l",
+              itemIds: ["item0", "item2"],
+              elementIds: ["item~item1"],
+            },
           ],
           "onDemandCourseMaterialItems.v2": items,
         },
@@ -143,11 +148,13 @@ function mock(requests: string[]): typeof fetch {
         linked: {
           "onDemandVideos.v1": [
             {
-              sources: [540, 720].map((n) => ({
-                resolution: n + "p",
-                sources: { "video/mp4": cdn + n },
-              })),
-              subtitles: { en: cdn + "english", es: cdn + "spanish" },
+              sources: {
+                byResolution: {
+                  "540p": { mp4VideoUrl: cdn + "540" },
+                  "1080p": { mp4VideoUrl: cdn + "1080" },
+                },
+              },
+              subtitles: { en: "/english", es: cdn + "spanish" },
             },
           ],
         },
@@ -156,20 +163,36 @@ function mock(requests: string[]): typeof fetch {
       return json({
         linked: {
           "openCourseAssets.v1": [
-            { id: "a", definition: { assetId: "file", name: "Guide" } },
-            { id: "b", definition: { assetId: "missing" } },
+            { id: "a", typeName: "asset", definition: { assetId: "file" } },
+            { id: "b", typeName: "asset", definition: { assetId: "missing" } },
+            {
+              id: "c",
+              typeName: "url",
+              definition: { url: cdn + "direct", name: "Handout.txt" },
+            },
           ],
         },
       });
     if (path.includes("assets.v1"))
       return json({
-        elements: [{ id: "file", url: cdn + "guide", fileExtension: "pdf" }],
+        elements: [
+          {
+            id: "file",
+            url: { url: cdn + "guide" },
+            name: "Guide",
+            fileExtension: "pdf",
+          },
+        ],
       });
     if (path.includes("Supplements"))
       return json({
         linked: {
           "openCourseAssets.v1": [
-            { definition: { value: "<text>Algebra <math>x</math></text>" } },
+            { typeName: "url", definition: { url: cdn + "other" } },
+            {
+              typeName: "cml",
+              definition: { value: "<text>Algebra <math>x</math></text>" },
+            },
           ],
         },
       });
@@ -183,7 +206,7 @@ test("cs-598-fdc crawl uses the seven exact REST URLs and linked lesson order", 
     urls.push(String(url));
     return serve(url, init);
   });
-  const { manifest } = await crawler.crawl(
+  const { manifest, files } = await crawler.crawl(
     {
       slug: "cs-598-fdc",
       resolution: 720,
@@ -207,12 +230,99 @@ test("cs-598-fdc crawl uses the seven exact REST URLs and linked lesson order", 
   assert.equal(manifest.course.name, "Test");
   assert.equal(manifest.course.slug, "cs-598-fdc");
   assert.deepEqual(
+    files.flatMap((f) => (f.remote ? [f.remote.url] : [])),
+    [
+      cdn + "1080",
+      "https://www.coursera.org/english",
+      cdn + "guide",
+      cdn + "direct",
+    ],
+  );
+  assert.equal(
+    await files[1].remote!.refresh(),
+    "https://www.coursera.org/english",
+  );
+  assert.match(files.at(-1)!.data!, /<p>Algebra/);
+  assert.deepEqual(
+    manifest.modules[0].lessons[0].items[0].files.attachments.map(
+      (a) => a.name,
+    ),
+    ["Guide.pdf", "Handout.txt"],
+  );
+  assert.deepEqual(
     manifest.modules[0].lessons.map((l) => l.items.map((i) => i.id)),
     [["item0"], ["item1"]],
   );
   assert.equal(
     manifest.notDownloadedItems.find((i) => i.name === "Item 3")?.reason,
     "LOCKED_FULLY",
+  );
+});
+
+test("zero files fail through SSE with raw counts and no published archive", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "empty-crawl-"));
+  const serve = mock([]);
+  const app = await buildApp(
+    [new LocalProvider("local", [root])],
+    openDatabase(":memory:"),
+    async (url, init) => {
+      if (!String(url).includes("CourseMaterials")) return serve(url, init);
+      assert.equal(new Headers(init?.headers).get("cookie"), "CAUTH=" + secret);
+      return json({
+        linked: {
+          "onDemandCourseMaterialModules.v1": [{ id: "m", lessonIds: ["l"] }],
+          "onDemandCourseMaterialLessons.v1": [
+            { id: "l", elementIds: ["item~item3", "item~item2"] },
+            { id: "unlinked" },
+          ],
+          "onDemandCourseMaterialItems.v2": [items[3], items[2], items[0]],
+        },
+      });
+    },
+  );
+  t.after(async () => {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const start = await app.inject({
+    method: "POST",
+    url: "/api/downloads",
+    payload,
+  });
+  const events = await app.inject(
+    "/api/downloads/" + start.json().jobId + "/events",
+  );
+  assert.match(events.body, /"status":"failed"/);
+  assert.doesNotMatch(events.body, /"status":"completed"/);
+  assert.match(
+    events.body,
+    /No downloadable files found.*modules=1, lessons=2, items=3, locked items=1, auth cookie sent=yes/,
+  );
+  assert.ok(!events.body.includes(secret));
+  assert.deepEqual(await readdir(root), []);
+  assert.deepEqual((await app.inject("/api/courses")).json(), []);
+});
+
+test("empty linked response reports all zero counts and absent CAUTH", async () => {
+  const crawler = new Coursera("", new Control(), async (url, init) => {
+    assert.equal(new Headers(init?.headers).has("cookie"), false);
+    return String(url).includes("onDemandCourses.v1")
+      ? json({ elements: [{ id: "demo", slug: "demo", name: "Demo" }] })
+      : json({});
+  });
+  await assert.rejects(
+    crawler.crawl(
+      {
+        slug: "demo",
+        resolution: 720,
+        subtitleLangs: [],
+        segments: 1,
+        concurrency: 1,
+        destinationSourceId: "local",
+      },
+      () => {},
+    ),
+    /modules=0, lessons=0, items=0, locked items=0, auth cookie sent=no/,
   );
 });
 
@@ -288,7 +398,7 @@ test("job SSE, pause and resume, archive, rescan and secret isolation", async (t
   assert.ok(!events.body.includes(secret));
   assert.ok(
     calls.includes("/540") &&
-      !calls.includes("/720") &&
+      !calls.includes("/1080") &&
       !calls.includes("/spanish"),
   );
   assert.ok(!calls.some((c) => /item[234]/.test(c)));
@@ -297,7 +407,7 @@ test("job SSE, pause and resume, archive, rescan and secret isolation", async (t
     JSON.parse(await readFile(join(course, "course.json"), "utf8")),
   );
   assert.equal(manifest.stats.videos, 1);
-  assert.equal(manifest.stats.attachments, 1);
+  assert.equal(manifest.stats.attachments, 2);
   assert.equal(manifest.stats.unavailableAttachments, 1);
   assert.equal(manifest.notDownloadedItems.length, 3);
   assert.equal(manifest.course.references.length, 1);
