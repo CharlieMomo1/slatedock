@@ -177,15 +177,16 @@ export class Job {
     rescan: (id: string) => Promise<void>,
   ) {
     let stage: string | undefined;
+    let rollback: (() => Promise<void>) | undefined;
     const s = this.state;
     try {
       const cloud = typeof destination === "string" ? undefined : destination;
+      const raw = cloud instanceof CachedProvider ? cloud.source : cloud;
       const base = await realpath(
         typeof destination === "string" ? destination : tmpdir(),
       );
       const target = join(base, s.slug);
       if (cloud) {
-        const raw = cloud instanceof CachedProvider ? cloud.source : cloud;
         if (
           (raw instanceof CloudProvider &&
             (await raw.folders()).includes(s.slug)) ||
@@ -208,6 +209,8 @@ export class Job {
       await this.control.ready();
       stage = await mkdtemp(join(base, ".slatedock-"));
       const root = stage;
+      if (raw instanceof CloudProvider)
+        rollback = await raw.beginCourse(s.slug);
       await this.control.ready();
       this.phase = s.status = "downloading";
       this.started = Date.now();
@@ -233,6 +236,7 @@ export class Job {
             await uploadTemp(cloud, s.slug, path, join(root, path));
           }
       }
+      const resourceCount = stats.totalFiles;
       const running = new Set<string>();
       await parallel(
         files,
@@ -292,11 +296,15 @@ export class Job {
       );
       await this.control.ready();
       this.client.clear();
+      if (stats.totalFiles === resourceCount)
+        throw new DownloadError(
+          "No course files were saved. Check availability and session access.",
+        );
       s.status = "saving";
       s.current = "Saving course and updating search";
       manifest.course.downloadedAt = new Date().toISOString();
       await writeFile(
-        join(root, "course.json.tmp"),
+        join(root, "course.json"),
         JSON.stringify(manifestSchema.parse(manifest), null, 2),
       );
       if (cloud) {
@@ -304,17 +312,14 @@ export class Job {
           cloud,
           s.slug,
           "course.json",
-          join(root, "course.json.tmp"),
+          join(root, "course.json"),
         );
+        rollback = undefined;
       } else {
         if (!(await missing(target)))
           throw new DownloadError("Destination already exists.");
         await rename(root, target);
         stage = undefined;
-        await rename(
-          join(target, "course.json.tmp"),
-          join(target, "course.json"),
-        );
       }
       try {
         await rescan(s.sourceId);
@@ -325,7 +330,7 @@ export class Job {
       s.status = "completed";
     } catch (e) {
       if (!this.control.canceled) {
-        s.status = "failed";
+        s.status = "saving";
         s.message =
           e instanceof DownloadError
             ? e.message
@@ -334,12 +339,20 @@ export class Job {
     } finally {
       this.client.clear();
       s.current = "";
+      if (rollback)
+        await rollback().catch(() => {
+          s.message =
+            (s.message ?? "") +
+            " Cloud cleanup failed. Check the destination folder.";
+        });
       if (stage)
         await rm(stage, { recursive: true, force: true, maxRetries: 3 }).catch(
           () => {
-            s.message = "Temporary files could not be removed.";
+            s.message =
+              (s.message ?? "") + " Temporary files could not be removed.";
           },
         );
+      if (s.status === "saving") s.status = "failed";
     }
   }
 }
@@ -358,14 +371,15 @@ export function registerDownloads(
   app.post<{ Body: Record<string, any> }>("/api/downloads", (req, reply) => {
     const body = req.body;
     try {
-      if (job?.active || job?.state.status === "saving")
-        return reply.code(409).send();
+      if (job?.finished) return reply.code(409).send();
       const config = options(body);
       const path = destination(config.destinationSourceId);
       if (!path) throw Error();
       const next = new Job(config, auth(body), request);
       job = next;
-      next.finished = next.run(path, rescan);
+      next.finished = next.run(path, rescan).finally(() => {
+        next.finished = undefined;
+      });
       return reply.code(202).send({ jobId: next.state.jobId });
     } catch {
       return reply.code(400).send({
@@ -413,5 +427,5 @@ export function registerDownloads(
       stream.end();
     });
   }
-  return () => job?.active || job?.state.status === "saving";
+  return () => !!job?.finished;
 }

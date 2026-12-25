@@ -5,10 +5,13 @@ export type Progress = {
   positionSeconds: number;
   durationSeconds: number;
 };
-export type Detail = CourseManifest & { progress: Record<string, Progress> };
+export type Detail = CourseManifest & {
+  progress: Record<string, Progress>;
+  canDelete: boolean;
+};
 export type Item =
   Detail["modules"][number]["lessons"][number]["items"][number];
-export type Card = Pick<Detail, "course" | "stats"> & {
+export type Card = Pick<Detail, "course" | "stats" | "canDelete"> & {
   sourceId: string;
   sourceType: string;
   total: number;

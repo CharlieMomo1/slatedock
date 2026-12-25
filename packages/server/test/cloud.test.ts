@@ -85,9 +85,14 @@ test("WebDAV settings, persistent metadata, search, rescan and validated media r
   const store = fakeStore();
   const calls: string[] = [];
   let invalid = false;
+  let rejectDelete = true;
   const request: typeof fetch = async (url, init) => {
     const headers = new Headers(init?.headers);
     assert.match(headers.get("authorization")!, /^Basic /);
+    if (init?.method === "DELETE") {
+      assert.equal(String(url), "https://dav.example/library/Folder/");
+      return new Response(null, { status: rejectDelete ? 403 : 204 });
+    }
     if (init?.method === "PROPFIND")
       return new Response(
         '<d:multistatus xmlns:d="DAV:"><d:response><d:href>/library/Folder/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>',
@@ -129,7 +134,8 @@ test("WebDAV settings, persistent metadata, search, rescan and validated media r
   await app.inject(base + "resource/app.css");
   await app.close();
   calls.length = 0;
-  app = await buildApp([], openDatabase(file), request, store);
+  const db = openDatabase(file);
+  app = await buildApp([], db, request, store);
   assert.equal((await app.inject("/api/search?q=Geometry")).json().length, 1);
   assert.equal(
     (
@@ -148,12 +154,37 @@ test("WebDAV settings, persistent metadata, search, rescan and validated media r
   assert.equal((await range()).statusCode, 502);
   await app.inject({ method: "POST", url: "/api/library/rescan" });
   assert.ok(calls.includes("en.srt"));
+  const remove = () =>
+    app.inject({ method: "DELETE", url: "/api/courses/" + id + "/demo" });
+  assert.equal((await remove()).statusCode, 500);
+  assert.equal((await app.inject("/api/courses")).json().length, 1);
+  assert.ok(db.prepare("SELECT * FROM cloud_cache WHERE source=?").get(id));
+  rejectDelete = false;
+  assert.deepEqual((await remove()).json(), []);
+  for (const table of ["cloud_cache", "cloud_roots"])
+    assert.equal(
+      db.prepare("SELECT * FROM " + table + " WHERE source=?").get(id),
+      undefined,
+    );
+  assert.deepEqual((await app.inject("/api/search?q=Geometry")).json(), []);
   assert.equal(
     (await app.inject({ method: "DELETE", url: "/api/sources/" + id }))
       .statusCode,
     204,
   );
   assert.equal(await store.load(id), null);
+  const readOnly = await app.inject({
+    method: "POST",
+    url: "/api/sources",
+    payload: { ...config, writable: false },
+  });
+  const readonlyUrl = "/api/courses/" + readOnly.json().id + "/demo";
+  assert.equal((await app.inject(readonlyUrl)).json().canDelete, false);
+  assert.equal(
+    (await app.inject({ method: "DELETE", url: readonlyUrl })).statusCode,
+    403,
+  );
+  assert.equal((await app.inject("/api/courses")).json()[0].canDelete, false);
   assert.ok(!(await readFile(file)).includes(config.password!));
 });
 for (const type of ["gdrive", "onedrive"] as const)
@@ -162,6 +193,7 @@ for (const type of ["gdrive", "onedrive"] as const)
     async () => {
       const google = type === "gdrive";
       let uploaded = false;
+      let deleted = false;
       const size = 10 * 1024 * 1024 + 3;
       let blocks = 0;
       const request: typeof fetch = async (url, init) => {
@@ -185,6 +217,13 @@ for (const type of ["gdrive", "onedrive"] as const)
         }
         if (u.host !== "cdn.example")
           assert.equal(h.get("authorization"), "Bearer temporary");
+        if (init?.method === "DELETE") {
+          assert.ok(
+            u.pathname.endsWith(google ? "/files/folder" : "/items/folder"),
+          );
+          deleted = true;
+          return new Response(null, { status: 204 });
+        }
         if (u.pathname.includes("createUploadSession"))
           return Response.json({ uploadUrl: "https://upload.example/file" });
         if (u.pathname.startsWith("/upload/"))
@@ -240,19 +279,37 @@ for (const type of ["gdrive", "onedrive"] as const)
       assert.equal((await p.statFile("Folder", "new")).size, size);
       assert.equal(blocks, 2);
       await assert.rejects(p.statFile("Folder", "../secret"));
+      await assert.rejects(p.deleteCourse("../Folder"));
+      await p.deleteCourse("Folder");
+      assert.ok(deleted);
     },
   );
 test("S3 compatible signed list, HEAD, Range and upload", async (t) => {
   let put = "";
+  let removed = "";
   const server = createServer(async (req, res) => {
     if (!req.headers.authorization?.startsWith("AWS4-HMAC-SHA256")) {
       res.writeHead(403).end();
       return;
     }
     if (req.url?.includes("list-type")) {
+      if (
+        new URL(req.url, "http://localhost").searchParams.get("prefix") ===
+        "courses/Folder/"
+      ) {
+        res.end(
+          "<ListBucketResult><Contents><Key>courses/Folder/course.json</Key></Contents></ListBucketResult>",
+        );
+        return;
+      }
       res.end(
         "<ListBucketResult><CommonPrefixes><Prefix>courses/Folder/</Prefix></CommonPrefixes></ListBucketResult>",
       );
+      return;
+    }
+    if (req.method === "POST" && req.url?.includes("delete")) {
+      for await (const chunk of req) removed += chunk;
+      res.end("<DeleteResult/>");
       return;
     }
     if (req.method === "PUT") {
@@ -300,6 +357,8 @@ test("S3 compatible signed list, HEAD, Range and upload", async (t) => {
     "bcd",
   );
   await s3.writeFile("Folder", "new", Readable.from(Buffer.from("hello")), 5);
+  await s3.deleteCourse("Folder");
+  assert.ok(removed.includes("<Key>courses/Folder/course.json</Key>"));
   assert.equal(put, "hello");
 });
 test("WebDAV creates folders and only deletes temp file after matching size", async (t) => {

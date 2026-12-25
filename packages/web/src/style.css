@@ -290,6 +290,28 @@ dialog {
   color: inherit;
   box-shadow: 0 18px 80px #162c5844;
 }
+.deleteCourse {
+  color: light-dark(#a41c2a, #ffa5ad);
+}
+article .deleteCourse {
+  margin-top: 12px;
+}
+.deleteDialog {
+  width: min(460px, 94vw);
+  overflow-wrap: anywhere;
+}
+.deleteDialog .row {
+  margin: 26px 0 0;
+  flex-wrap: wrap;
+}
+.deleteDialog .permanent {
+  background: #b91c2c;
+  color: white;
+  border-color: transparent;
+}
+.deleteDialog .permanent:hover {
+  background: #921021;
+}
 dialog::backdrop {
   background: #0a1b3e66;
   backdrop-filter: blur(3px);

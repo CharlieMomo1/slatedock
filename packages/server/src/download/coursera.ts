@@ -60,19 +60,27 @@ export function slugFrom(value: string) {
   return slug;
 }
 export function auth(body: RecordData) {
-  let value = body.cauth?.trim();
+  const value = body.cauth?.trim();
   if (body.cookiesTxt) {
     if (value) throw Error();
-    for (const line of body.cookiesTxt.split(/\r?\n/)) {
-      const fields = line.replace(/^#HttpOnly_/, "").split("\t");
+    const pairs: string[] = [];
+    for (const line of body.cookiesTxt.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+      const fields = line.replace(/^#HttpOnly_/i, "").split("\t");
       if (
-        /^\.?(www\.)?coursera\.org$/i.test(fields[0]) &&
-        fields[5] === "CAUTH"
-      ) {
-        value = fields[6];
-        break;
-      }
+        fields.length !== 7 ||
+        !/^\.?(?:[a-z0-9-]+\.)*coursera\.org$/i.test(fields[0])
+      )
+        continue;
+      const [, , , , , name, content] = fields;
+      if (
+        !/^[!#$%&'*+.^_`|~a-z0-9-]+$/i.test(name) ||
+        /[^\x20-\x7e]|;/.test(content)
+      )
+        throw Error();
+      pairs.push(name + "=" + content);
     }
+    if (!pairs.some((pair) => /^CAUTH=.+/.test(pair))) throw Error();
+    return pairs.join("; ");
   }
   if (
     typeof value !== "string" ||
@@ -82,7 +90,7 @@ export function auth(body: RecordData) {
     /[;,"\\]/.test(value)
   )
     throw Error();
-  return value;
+  return "CAUTH=" + value;
 }
 function renderCml(xml: string) {
   const $ = load(xml, { xml: true });
@@ -164,7 +172,7 @@ function curriculum(data: RecordData) {
         const ref = element?.definition ?? element;
         const id = String(
           ref?.itemId ?? ref?.passableItemGroupId ?? ref?.id ?? ref,
-        ).replace(/^item~/, "");
+        ).replace(/^[^~]+~/, "");
         const [group] = findGroups([id]);
         if (!group) ids.add(id);
         else
@@ -226,7 +234,7 @@ export class Coursera {
         redirect: "manual",
         signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
         headers: {
-          ...(this.cookie ? { Cookie: "CAUTH=" + this.cookie } : {}),
+          ...(this.cookie ? { Cookie: this.cookie } : {}),
           Accept: "application/json",
         },
       });

@@ -1,5 +1,6 @@
 import { createReadStream } from "node:fs";
-import { readFile, readdir, realpath, stat } from "node:fs/promises";
+import { readFile, readdir, realpath, stat, lstat, rm } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import mime from "mime-types";
 import { manifestSchema, type StorageProvider } from "@slatedock/shared";
@@ -13,12 +14,13 @@ export async function loadCourse(provider: StorageProvider, root: string) {
 
 export class LocalProvider implements StorageProvider {
   readonly type = "local";
-  private roots = new Set<string>();
+  private roots = new Map<string, { dev: bigint; ino: bigint }>();
   constructor(
     readonly id: string,
     readonly directories: string[],
   ) {}
   async listCourses() {
+    this.roots.clear();
     const courses = [];
     for (const directory of this.directories) {
       const base = await realpath(directory);
@@ -32,7 +34,7 @@ export class LocalProvider implements StorageProvider {
             .map((e) => path.join(base, e.name));
       for (const rootPath of candidates) {
         if ((await realpath(rootPath)) !== rootPath) continue;
-        this.roots.add(rootPath);
+        this.roots.set(rootPath, await lstat(rootPath, { bigint: true }));
         try {
           const { course } = await loadCourse(this, rootPath);
           courses.push({ slug: course.slug, rootPath });
@@ -44,6 +46,27 @@ export class LocalProvider implements StorageProvider {
       }
     }
     return courses;
+  }
+  async deleteCourse(root: string) {
+    const original = this.roots.get(root);
+    if (
+      !original ||
+      root === path.parse(root).root ||
+      root === homedir() ||
+      root === process.cwd() ||
+      process.cwd().startsWith(root + path.sep)
+    )
+      throw Error("Invalid course directory");
+    const current = await lstat(root, { bigint: true });
+    if (
+      !current.isDirectory() ||
+      current.dev !== original.dev ||
+      current.ino !== original.ino ||
+      (await realpath(root)) !== root
+    )
+      throw Error("Course directory changed");
+    await rm(root, { recursive: true, maxRetries: 3 });
+    this.roots.delete(root);
   }
   private async resolveFile(root: string, file: string) {
     if (

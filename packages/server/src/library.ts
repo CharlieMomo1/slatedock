@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "./db.js";
 import { randomUUID } from "node:crypto";
+import { relative, sep, isAbsolute } from "node:path";
 import { load } from "cheerio";
 import {
   parseSrt,
@@ -11,13 +12,19 @@ import {
 } from "@slatedock/shared";
 import { LocalProvider, loadCourse } from "./local.js";
 import { cloudSettings, type vault } from "./cloud/settings.js";
-import { CachedProvider, type Config } from "./cloud/base.js";
+import { CachedProvider, CloudProvider, type Config } from "./cloud/base.js";
 
 type Course = {
   provider: StorageProvider;
   root: string;
   manifest: CourseManifest;
 };
+function canDelete(provider: StorageProvider) {
+  return (
+    !!provider.deleteCourse &&
+    (!(provider instanceof CloudProvider) || provider.config.writable)
+  );
+}
 type Params = { sourceId: string; slug: string; itemId: string };
 export const key = ({ sourceId, slug }: Omit<Params, "itemId">) =>
   JSON.stringify([sourceId, slug]);
@@ -268,7 +275,7 @@ export async function registerLibrary(
         ]),
     );
   }
-  app.get("/api/courses", () =>
+  const cards = () =>
     Array.from(library.values(), (c) => {
       const { course, stats } = c.manifest,
         p = progress(c),
@@ -277,6 +284,7 @@ export async function registerLibrary(
       return {
         sourceId: c.provider.id,
         sourceType: c.provider.type,
+        canDelete: canDelete(c.provider),
         course,
         stats,
         total: all.length,
@@ -286,12 +294,84 @@ export async function registerLibrary(
           next?.id ??
           all[0]?.id,
       };
-    }),
+    });
+  app.get("/api/courses", cards);
+  app.delete<{ Params: Pick<Params, "sourceId" | "slug"> }>(
+    "/api/courses/:sourceId/:slug",
+    async (req, reply) => {
+      const { sourceId, slug } = req.params;
+      if (
+        [sourceId, slug].some(
+          (s) => !s || s === "." || s === ".." || /[\\/\0]/.test(s),
+        )
+      )
+        return reply.code(400).send();
+      const course = library.get(key(req.params));
+      if (!course) return reply.code(404).send();
+      const { provider, root, manifest } = course;
+      if (!provider.deleteCourse || !canDelete(provider))
+        return reply.code(403).send();
+      if (busy || downloading()) return reply.code(409).send();
+      busy = true;
+      try {
+        // Resolve only a discovered root. A cached manifest may refer to an older folder.
+        const raw =
+          provider instanceof CachedProvider ? provider.source : provider;
+        if (raw instanceof LocalProvider) {
+          const file = db.prepare("PRAGMA database_list").get()?.file;
+          if (typeof file === "string" && file) {
+            const path = relative(root, file);
+            if (!isAbsolute(path) && !path.startsWith(".." + sep))
+              return reply.code(409).send();
+          }
+        }
+        if (
+          raw instanceof CloudProvider &&
+          (await raw.folders()).filter((name) => name === root).length !== 1
+        )
+          return reply.code(409).send();
+        const fresh = await loadCourse(raw, root);
+        if (
+          fresh.course.id !== manifest.course.id ||
+          fresh.course.slug !== slug
+        )
+          return reply.code(409).send();
+        await provider.deleteCourse(root);
+        transaction(db, () => {
+          // Foreign keys clear progress and notes. The courses trigger removes FTS rows.
+          db.prepare("DELETE FROM courses WHERE source_id=? AND slug=?").run(
+            sourceId,
+            slug,
+          );
+          db.prepare("DELETE FROM cloud_roots WHERE source=? AND slug=?").run(
+            sourceId,
+            slug,
+          );
+          if (provider instanceof CachedProvider)
+            db.prepare("DELETE FROM cloud_cache WHERE source=? AND root=?").run(
+              sourceId,
+              root,
+            );
+        });
+        library.delete(key(req.params));
+        return cards();
+      } catch {
+        return reply.code(500).send({
+          message: "Course deletion failed. Check storage access and rescan.",
+        });
+      } finally {
+        busy = false;
+      }
+    },
   );
   app.get<{ Params: Params }>("/api/courses/:sourceId/:slug", (req, reply) => {
     const c = library.get(key(req.params));
     return c
-      ? { ...c.manifest, progress: progress(c) }
+      ? {
+          ...c.manifest,
+          progress: progress(c),
+          canDelete: canDelete(c.provider),
+        }
       : reply.code(404).send();
   });
   function target(p: Params) {

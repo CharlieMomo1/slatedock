@@ -2,6 +2,7 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
+  DeleteObjectsCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
@@ -60,6 +61,57 @@ export class S3Provider extends CloudProvider {
   private object(path: string) {
     return { Bucket: this.config.bucket!, Key: this.key(path) };
   }
+  protected async reserve(root: string) {
+    const check = await this.client.send(
+      new ListObjectsV2Command({
+        Bucket: this.config.bucket!,
+        Prefix: this.key(root + "/"),
+        MaxKeys: 1,
+      }),
+    );
+    if (check.Contents?.length) throw Error("Prefix exists");
+    // S3 has no empty directories. Limit rollback to objects this job wrote.
+    const written = (this.uploads = new Set<string>());
+    return async () => {
+      this.uploads = undefined;
+      const keys = Array.from(written)
+        .reverse()
+        .map((path) => this.key(path));
+      for (let i = 0; i < keys.length; i += 1000)
+        await this.removeKeys(this.key(root + "/"), keys.slice(i, i + 1000));
+    };
+  }
+  private uploads?: Set<string>;
+  private async removeKeys(prefix: string, keys: (string | undefined)[]) {
+    if (!keys.length) return;
+    const Objects = keys.map((Key) => {
+      if (!Key?.startsWith(prefix))
+        throw Error("Unexpected object outside course");
+      return { Key };
+    });
+    const result = await this.client.send(
+      new DeleteObjectsCommand({
+        Bucket: this.config.bucket!,
+        Delete: { Objects },
+      }),
+    );
+    if (result.Errors?.length) throw Error("Incomplete object deletion");
+  }
+  protected async removeFolder(root: string) {
+    const Bucket = this.config.bucket!;
+    const Prefix = this.key(root + "/");
+    let token: string | undefined;
+    do {
+      const page = await this.client.send(
+        new ListObjectsV2Command({ Bucket, Prefix, ContinuationToken: token }),
+      );
+      await this.removeKeys(
+        Prefix,
+        (page.Contents ?? []).map((row) => row.Key),
+      );
+      token = page.NextContinuationToken;
+    } while (token);
+  }
   async folders() {
     const result: string[] = [];
     let token: string | undefined;
@@ -113,6 +165,8 @@ export class S3Provider extends CloudProvider {
         ContentType: mimeFor(path),
       },
     }).done();
+    this.uploads?.add(path);
+    if (path.endsWith("/course.json")) this.uploads = undefined;
   }
 }
 
@@ -192,6 +246,29 @@ export class WebDAVProvider extends CloudProvider {
     );
   }
   private created = new Set<string>();
+  protected async reserve(root: string) {
+    const url = this.url(root) + "/";
+    const res = await checked(this.request, url, {
+      method: "MKCOL",
+      headers: this.auth,
+    });
+    await res.body?.cancel();
+    if (res.status !== 201) throw Error("Cannot reserve directory");
+    this.created.add(url);
+    return () => this.removeFolder(root);
+  }
+  protected async removeFolder(root: string) {
+    const url = this.url(root) + "/";
+    const res = await checked(this.request, url, {
+      method: "DELETE",
+      headers: this.auth,
+    });
+    await res.body?.cancel();
+    if (res.status !== 204 && res.status !== 200)
+      throw Error("Incomplete folder deletion");
+    for (const dir of this.created)
+      if (dir.startsWith(url)) this.created.delete(dir);
+  }
   async upload(path: string, stream: NodeJS.ReadableStream, size: number) {
     const dirs = parts(path).slice(0, -1);
     for (let i = 1; i <= dirs.length; i++) {

@@ -193,8 +193,112 @@ function Meter({ done, total }: { done: number; total: number }) {
     </>
   );
 }
+function DeleteCourse({
+  id,
+  name,
+  onDeleted,
+}: {
+  id: string;
+  name: string;
+  onDeleted: (cards: Card[]) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const [step, setStep] = useState<1 | 2>(1);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function remove() {
+    if (busy) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const cards = await api<Card[]>("/api/courses/" + id, "DELETE");
+      dialog.current?.close();
+      onDeleted(cards);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <button
+        className="deleteCourse"
+        onClick={() => {
+          setStep(1);
+          setFailed(false);
+          dialog.current?.showModal();
+        }}
+      >
+        <Trash2 />
+        Delete
+      </button>
+      <dialog
+        className="deleteDialog"
+        aria-label={"Delete " + name}
+        ref={dialog}
+        onCancel={(e) => {
+          if (busy) e.preventDefault();
+        }}
+      >
+        <small className="label">DELETE COURSE · {step} OF 2</small>
+        {step === 1 ? (
+          <>
+            <h2>Delete {name}?</h2>
+            <p>This will remove the course files and your notes/progress.</p>
+          </>
+        ) : (
+          <>
+            <h2>Are you absolutely sure?</h2>
+            <p>This cannot be undone.</p>
+            <strong>{name}</strong>
+          </>
+        )}
+        {failed && (
+          <p role="alert">
+            Could not delete this course. Check storage access and wait for
+            active downloads or scans to finish.
+          </p>
+        )}
+        <div className="row">
+          <button
+            ref={cancel}
+            disabled={busy}
+            onClick={() => dialog.current?.close()}
+          >
+            Cancel
+          </button>
+          {step === 1 ? (
+            <button
+              key="continue"
+              className="primary"
+              onClick={() => {
+                setStep(2);
+                cancel.current?.focus();
+              }}
+            >
+              Continue
+            </button>
+          ) : (
+            <button
+              key="delete"
+              className="permanent"
+              disabled={busy}
+              onClick={(e) => {
+                if (e.detail <= 1) void remove();
+              }}
+            >
+              {busy ? "Deleting…" : "Yes, permanently delete"}
+            </button>
+          )}
+        </div>
+      </dialog>
+    </>
+  );
+}
 function Home({ settings }: { settings: () => void }) {
-  const { data, error } = useData<Card[]>("/api/courses");
+  const { data, error, set } = useData<Card[]>("/api/courses");
   return (
     <main className="home">
       <div className="row">
@@ -230,7 +334,16 @@ function Home({ settings }: { settings: () => void }) {
         <div className="gridCards">
           {data.map(
             (
-              { sourceId, sourceType, course, stats, total, completed, resume },
+              {
+                sourceId,
+                sourceType,
+                course,
+                stats,
+                total,
+                completed,
+                resume,
+                canDelete,
+              },
               i,
             ) => {
               const path = pathFor(sourceId, course.slug);
@@ -270,6 +383,13 @@ function Home({ settings }: { settings: () => void }) {
                         </a>
                       )}
                     </div>
+                    {canDelete && (
+                      <DeleteCourse
+                        id={enc(sourceId) + "/" + enc(course.slug)}
+                        name={course.name}
+                        onDeleted={set}
+                      />
+                    )}
                   </section>
                 </article>
               );
@@ -444,7 +564,16 @@ function Course({
             />
           ) : (
             <>
-              <small className="label">COURSE OVERVIEW</small>
+              <div className="row">
+                <small className="label">COURSE OVERVIEW</small>
+                {c.canDelete && (
+                  <DeleteCourse
+                    id={id}
+                    name={c.course.name}
+                    onDeleted={() => location.replace("/")}
+                  />
+                )}
+              </div>
               <h1>{c.course.name}</h1>
               <p>
                 {modules.length} modules · {items.length} activities
@@ -503,7 +632,7 @@ export function App() {
       bindKeys((e) => {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
           e.preventDefault();
-          open("search");
+          if (!document.querySelector("dialog[open]")) open("search");
         }
       }),
     [],

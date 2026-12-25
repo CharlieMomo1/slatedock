@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../src/app.js";
 import { LocalProvider } from "../src/local.js";
+import { WebDAVProvider } from "../src/cloud/objects.js";
 import { openDatabase } from "../src/db.js";
 import { auth, Coursera, slugFrom } from "../src/download/coursera.js";
 import { Control, transfer } from "../src/download/transfer.js";
@@ -22,7 +23,7 @@ test("strict Coursera URL and Netscape domain selection", () => {
       cookiesTxt:
         "evil.org\tTRUE\t/\tTRUE\t0\tCAUTH\tno\n#HttpOnly_.coursera.org\tTRUE\t/\tTRUE\t0\tCAUTH\tok",
     }),
-    "ok",
+    "CAUTH=ok",
   );
 });
 test("segmented ranges, 403 refresh, partial retry and atomic size verification", async (t) => {
@@ -92,7 +93,10 @@ const items = ["lecture", "supplement", "quiz", "lecture", "gradedLti"].map(
     isLocked: i === 3,
   }),
 );
-function mock(requests: string[]): typeof fetch {
+function mock(
+  requests: string[],
+  expectedCookie = "CAUTH=" + secret,
+): typeof fetch {
   return async (url, init) => {
     const target = new URL(String(url));
     requests.push(target.pathname);
@@ -110,7 +114,7 @@ function mock(requests: string[]): typeof fetch {
         headers: { "content-length": String(data.length) },
       });
     }
-    assert.equal(cookie, "CAUTH=" + secret);
+    assert.equal(cookie, expectedCookie);
     assert.equal(init?.redirect, "manual");
     const path = target.pathname;
     if (path === "/api/onDemandCourses.v1")
@@ -130,7 +134,7 @@ function mock(requests: string[]): typeof fetch {
             {
               id: "l2",
               itemIds: [],
-              elementIds: ["item~item1", "item~item3", "item4"],
+              elementIds: ["supplement~item1", "lecture~item3", "custom~item4"],
             },
             {
               id: "l",
@@ -202,10 +206,14 @@ function mock(requests: string[]): typeof fetch {
 test("cs-598-fdc crawl uses the seven exact REST URLs and linked lesson order", async () => {
   const urls: string[] = [];
   const serve = mock([]);
-  const crawler = new Coursera(secret, new Control(), async (url, init) => {
-    urls.push(String(url));
-    return serve(url, init);
-  });
+  const crawler = new Coursera(
+    auth({ cauth: secret }),
+    new Control(),
+    async (url, init) => {
+      urls.push(String(url));
+      return serve(url, init);
+    },
+  );
   const { manifest, files } = await crawler.crawl(
     {
       slug: "cs-598-fdc",
@@ -370,13 +378,93 @@ test("file errors omit the signed query string", async () => {
   );
 });
 
+test("transfer failure removes staging files and never publishes a course", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "failed-transfer-"));
+  const serve = mock([]);
+  let attempted = false;
+  const app = await buildApp(
+    [new LocalProvider("local", [root])],
+    openDatabase(":memory:"),
+    async (url, init) => {
+      if (String(url) === cdn + "540") {
+        attempted = true;
+        return new Response(null, { status: 404 });
+      }
+      return serve(url, init);
+    },
+  );
+  t.after(async () => {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const start = await app.inject({
+    method: "POST",
+    url: "/api/downloads",
+    payload,
+  });
+  const events = await app.inject(
+    "/api/downloads/" + start.json().jobId + "/events",
+  );
+  assert.ok(attempted);
+  assert.match(events.body, /"status":"failed"/);
+  assert.deepEqual(await readdir(root), []);
+  assert.deepEqual((await app.inject("/api/courses")).json(), []);
+});
+test("failed cloud jobs roll back only a folder they created", async (t) => {
+  let conflict = true;
+  const changes: string[] = [];
+  const cloud = new WebDAVProvider(
+    "dav",
+    {
+      name: "test",
+      type: "webdav",
+      endpoint: "https://dav.example/library",
+      writable: true,
+      root: "",
+    },
+    async (url, init) => {
+      if (init?.method === "PROPFIND")
+        return new Response('<d:multistatus xmlns:d="DAV:"/>', { status: 207 });
+      const path = new URL(String(url)).pathname;
+      changes.push(init?.method + " " + path);
+      if (init?.method === "MKCOL")
+        return new Response(null, { status: conflict ? 405 : 201 });
+      if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      if (init?.method === "PUT") {
+        for await (const _ of init.body as unknown as NodeJS.ReadableStream) {
+        }
+      }
+      return new Response(null, { status: 500 });
+    },
+  );
+  const app = await buildApp([cloud], openDatabase(":memory:"), mock([]));
+  t.after(() => app.close());
+  async function run() {
+    const start = await app.inject({
+      method: "POST",
+      url: "/api/downloads",
+      payload: { ...payload, destinationSourceId: "dav" },
+    });
+    const events = await app.inject(
+      "/api/downloads/" + start.json().jobId + "/events",
+    );
+    assert.match(events.body, /"status":"failed"/);
+  }
+  await run();
+  assert.deepEqual(changes, ["MKCOL /library/test/"]);
+  conflict = false;
+  await run();
+  assert.ok(changes.some((s) => s.startsWith("PUT ")));
+  assert.ok(!changes.some((s) => s.endsWith("course.json")));
+  assert.equal(changes.at(-1), "DELETE /library/test/");
+});
 test("job SSE, pause and resume, archive, rescan and secret isolation", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "coursera-"));
   const calls: string[] = [];
   const app = await buildApp(
     [new LocalProvider("local", [root])],
     openDatabase(":memory:"),
-    mock(calls),
+    mock(calls, "CSRF=private-csrf; CAUTH=" + secret + "; lang=en"),
   );
   t.after(async () => {
     await app.close();
@@ -385,7 +473,17 @@ test("job SSE, pause and resume, archive, rescan and secret isolation", async (t
   const started = await app.inject({
     method: "POST",
     url: "/api/downloads",
-    payload,
+    payload: {
+      ...payload,
+      cauth: undefined,
+      cookiesTxt: [
+        ".coursera.org\tTRUE\t/\tTRUE\t0\tCSRF\tprivate-csrf",
+        "#HttpOnly_.coursera.org\tTRUE\t/\tTRUE\t0\tCAUTH\t" + secret,
+        "www.coursera.org\tFALSE\t/\tTRUE\t0\tlang\ten",
+        "notcoursera.org\tTRUE\t/\tTRUE\t0\tbad\tbad",
+        "coursera.org.fake\tTRUE\t/\tTRUE\t0\tbad\tbad",
+      ].join("\r\n"),
+    },
   });
   assert.equal(started.statusCode, 202);
   const base = "/api/downloads/" + started.json().jobId;
@@ -395,6 +493,7 @@ test("job SSE, pause and resume, archive, rescan and secret isolation", async (t
   assert.equal((await post("resume")).json().status, "crawling");
   const events = await app.inject(base + "/events");
   assert.match(events.body, /"status":"completed"/);
+  assert.ok(!events.body.includes("private-csrf"));
   assert.ok(!events.body.includes(secret));
   assert.ok(
     calls.includes("/540") &&
@@ -419,6 +518,7 @@ test("job SSE, pause and resume, archive, rescan and secret isolation", async (t
   })) {
     if (!entry.isFile()) continue;
     const data = await readFile(join(entry.parentPath, entry.name));
+    assert.ok(!data.includes("private-csrf"));
     assert.ok(!data.includes(secret));
     if (entry.name === "course.json") continue;
     assert.ok(!entry.name.endsWith(".part"));

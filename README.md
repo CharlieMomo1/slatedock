@@ -102,6 +102,14 @@ login. Only register trusted folders and keep the server private.
   system preference. Later visits use the theme saved in this browser
   for the current address and port.
 
+### Delete a course
+
+On a Library card or Course Overview, choose **Delete**, then **Continue**.
+**Yes, permanently delete** removes the entire course folder from the
+original storage location, including any files you added there. It also
+clears your notes, progress, cached files and search entries for that course.
+Read-only cloud sources have no Delete action.
+
 ## Archive an enrolled course
 
 **For personal archival only.** Only save material you are authorized to
@@ -122,8 +130,9 @@ as skipped. The downloader does not start graded assessments.
    **Start download**. Use **Pause**, **Resume**, or **Cancel** as needed.
 
 Treat the cookie and any export as account credentials. Never paste them
-into issues, logs or screenshots. The downloader uses CAUTH in memory for
-the active job, including pauses, and clears it when the job ends. Remove
+into issues, logs or screenshots. When you upload an export, Slatedock sends
+all Coursera cookies from it with Coursera API requests. It keeps the cookies
+in memory for the active job, including pauses, and clears them when it ends. Remove
 your own exported file when finished. If the session expires, sign in again.
 
 One course runs at a time. Defaults are 720p, English subtitles, two
@@ -165,8 +174,9 @@ a connection.
 
 For Direct-to-Cloud, Slatedock uploads one file at a time, verifies its
 remote size, then removes the staged file. Files larger than 400 MB bypass
-disk staging. The manifest is uploaded last. A failed or canceled job can
-leave partial files in cloud storage. Inspect the destination before retrying.
+disk staging. The manifest is uploaded last. Slatedock attempts to remove
+unfinished uploads after a failure or cancellation. If the provider rejects
+cleanup, inspect the destination before retrying.
 
 ## Contributing
 

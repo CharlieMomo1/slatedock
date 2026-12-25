@@ -151,6 +151,34 @@ abstract class Drive extends CloudProvider {
       .filter(folder)
       .map((e) => e.name);
   }
+  protected async reserve(root: string) {
+    this.listings.clear();
+    const parent = await this.parent([]);
+    const entries = await this.list(parent);
+    if (entries.some((e) => e.name === root)) throw Error("Folder exists");
+    const created = await this.create(parent, root);
+    entries.push(created);
+    return () => this.removeById(created.id);
+  }
+  protected async removeFolder(root: string) {
+    const matches = (await this.list(await this.parent([]))).filter(
+      (e) => e.name === root && folder(e),
+    );
+    if (matches.length !== 1 || !matches[0].id || matches[0].id === "root")
+      throw Error("Missing or ambiguous folder");
+    await this.removeById(matches[0].id);
+  }
+  private async removeById(id: string) {
+    if (!id || id === "root" || id === this.config.root)
+      throw Error("Invalid folder");
+    const url =
+      this.type === "gdrive"
+        ? google + "/" + enc(id) + "?supportsAllDrives=true"
+        : item(id);
+    const response = await this.api(url, { method: "DELETE" });
+    await response.body?.cancel();
+    this.listings.clear();
+  }
   protected async file(path: string) {
     const segments = parts(path),
       name = segments.pop();

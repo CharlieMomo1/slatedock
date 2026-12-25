@@ -102,6 +102,19 @@ export abstract class CloudProvider implements StorageProvider {
     return this.config.type;
   }
   abstract folders(): Promise<string[]>;
+  // Only roll back a folder reserved by this job. Never adopt an existing directory.
+  async beginCourse(root: string) {
+    pathOf(root, "course.json");
+    if (!this.config.writable) throw Error("Read only");
+    return this.reserve(root);
+  }
+  protected abstract reserve(root: string): Promise<() => Promise<void>>;
+  protected abstract removeFolder(root: string): Promise<void>;
+  async deleteCourse(root: string) {
+    pathOf(root, "course.json");
+    if (!this.config.writable) throw Error("Read only");
+    await this.removeFolder(root);
+  }
   abstract size(path: string): Promise<number>;
   abstract download(path: string, range?: Range): Promise<Readable>;
   abstract upload(
@@ -151,9 +164,11 @@ export abstract class CloudProvider implements StorageProvider {
 
 const perFile = 2 * 1024 * 1024;
 export class CachedProvider implements StorageProvider {
+  private generation = 0;
   readonly id: string;
   readonly type: StorageProvider["type"];
   readonly writeFile?: StorageProvider["writeFile"];
+  readonly deleteCourse?: StorageProvider["deleteCourse"];
   constructor(
     readonly source: StorageProvider,
     private db: DatabaseSync,
@@ -167,6 +182,12 @@ export class CachedProvider implements StorageProvider {
       source.writeFile &&
       (!(source instanceof CloudProvider) || source.config.writable)
     ) {
+      if (source.deleteCourse)
+        this.deleteCourse = async (root) => {
+          pathOf(root, "course.json");
+          await source.deleteCourse!(root);
+          this.generation++;
+        };
       this.writeFile = async (root, file, stream, size) => {
         this.evict(root, file);
         await source.writeFile!(root, file, stream, size);
@@ -180,6 +201,7 @@ export class CachedProvider implements StorageProvider {
       .run(this.id, root, file);
   }
   clear() {
+    this.generation++;
     this.db.prepare("DELETE FROM cloud_cache WHERE source=?").run(this.id);
   }
   listCourses(refresh = false) {
@@ -212,8 +234,14 @@ export class CachedProvider implements StorageProvider {
   async readFile(root: string, file: string) {
     const cached = this.hit(root, file);
     if (cached) return cached;
+    const generation = this.generation;
     const data = await this.source.readFile(root, file);
-    if (data.length <= perFile && this.eligible(file)) {
+    // An in-flight read must not restore metadata after a deletion or rescan.
+    if (
+      generation === this.generation &&
+      data.length <= perFile &&
+      this.eligible(file)
+    ) {
       transaction(this.db, () => {
         this.db
           .prepare("INSERT OR REPLACE INTO cloud_cache VALUES(?,?,?,?,?)")

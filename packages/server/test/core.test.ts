@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, mkdir, rm, symlink } from "node:fs/promises";
+import {
+  mkdtemp,
+  writeFile,
+  mkdir,
+  rm,
+  symlink,
+  readdir,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { manifestSchema, parseSrt, srtToVtt } from "@slatedock/shared";
@@ -60,6 +67,61 @@ test("SRT timestamps, multiline text and malformed blocks", () => {
 });
 test("rejects malformed nested manifests", () => {
   assert.throws(() => manifestSchema.parse({ ...manifest, modules: [entry] }));
+});
+test("course deletion is scoped to the discovered folder and clears study data", async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "course-delete-"));
+  const root = join(base, "folder");
+  await mkdir(root);
+  await mkdir(join(base, "demo"));
+  await writeFile(join(root, "course.json"), JSON.stringify(manifest));
+  await writeFile(join(root, "en.srt"), srt);
+  const db = openDatabase(":memory:");
+  const app = await buildApp([new LocalProvider("local", [base])], db);
+  t.after(async () => {
+    await app.close();
+    await rm(base, { recursive: true, force: true });
+  });
+  const del = (slug = "demo") =>
+    app.inject({ method: "DELETE", url: "/api/courses/local/" + slug });
+  assert.equal((await app.inject("/api/courses")).json()[0].canDelete, true);
+  await app.inject({
+    method: "POST",
+    url: "/api/notes/local/demo/one",
+    payload: { positionSeconds: 3, markdown: "remember" },
+  });
+  await app.inject({
+    method: "PUT",
+    url: "/api/progress/local/demo/one",
+    payload: { completed: true, positionSeconds: 99, durationSeconds: 100 },
+  });
+  const rows = () =>
+    ["courses", "progress", "notes", "search"].map(
+      (table) =>
+        !!db
+          .prepare(
+            "SELECT * FROM " +
+              table +
+              " WHERE source_id='local' AND slug='demo'",
+          )
+          .get(),
+    );
+  for (const slug of ["..%2Fdemo", "..%5Cdemo", "unknown"])
+    assert.ok((await del(slug)).statusCode >= 400);
+  await writeFile(
+    join(root, "course.json"),
+    JSON.stringify({
+      ...manifest,
+      course: { ...manifest.course, id: "changed" },
+    }),
+  );
+  assert.equal((await del()).statusCode, 409);
+  assert.deepEqual(rows(), [true, true, true, true]);
+  await writeFile(join(root, "course.json"), JSON.stringify(manifest));
+  assert.deepEqual((await del()).json(), []);
+  assert.deepEqual(await readdir(base), ["demo"]);
+  assert.deepEqual(rows(), [false, false, false, false]);
+  assert.equal((await del()).statusCode, 404);
+  assert.deepEqual((await app.inject("/api/search?q=Hello")).json(), []);
 });
 test("local library", async (t) => {
   const base = await mkdtemp(join(tmpdir(), "slatedock-"));
